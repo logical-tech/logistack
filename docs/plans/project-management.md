@@ -1,6 +1,6 @@
 # Project management ("Work")
 
-Status: plan, nothing built (2026-11-08). Code name **Work**: tables `work_*`, routes `/api/work/*`, core in `packages/core/src/work/`, web in `apps/web/src/components/work/`. Nav label "Tasks" for ops users, "Projects" as the landing of the project-manager shell.
+Status (checked 2026-12-03): **phases 1 to 4 are built and on `main`** (merged 2026-11-09, migration `0064_work`), docs pages under Tasks on the docs site. Not built: the Automations integration (phase 4, item 9), which waits for automations phase 1 (`docs/plans/automations.md`, not started). The code follows the defaults assumed in section 22 (for example viewers get `comment:work`, and guests shipped in phase 4). Code name **Work**: tables `work_*`, routes `/api/work/*`, core in `packages/core/src/work/`, web in `apps/web/src/components/work/`. Nav label "Tasks" for ops users, "Projects" as the landing of the project-manager shell.
 
 ## Why
 

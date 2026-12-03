@@ -3,7 +3,8 @@
 Full audit of the `develop` branch on 2026-11-09. Nine read-only audits ran in parallel, one per area:
 authentication; authorization, in two halves; injection and RCE; SSRF; agent, worker, proxy and plugins;
 the browser; secrets and supply chain; MCP, AI and public endpoints. Each finding was checked against the
-code before it was fixed. Nothing is committed yet.
+code before it was fixed. The fixes are in `247d44f` (plus `d03d777` for cookies on the http bootstrap URL),
+both on `main`; re-checked against the code on 2026-12-03.
 
 ## Summary
 
