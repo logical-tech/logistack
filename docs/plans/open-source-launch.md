@@ -1,8 +1,10 @@
 # Open-source launch
 
-Status: prepared on 2026-11-08, not published. Nothing in this plan has been posted, and the repository is still private. Every step that changes visibility, settings or posts anything is for the owner to run.
+Status, checked on 2026-12-03: **the repository is public**. The launch itself has not happened: nothing in section 5 has been posted, and the GitHub settings in section 3 are still at their defaults apart from visibility. Every step that changes settings or posts anything is for the owner to run.
 
-Why now: Coolify (~66k stars) and Dokploy (~38k) win on distribution, not on features (`docs/research/competitors-2026-11.md`, section 5, P2). LogiStack's differentiators (no shell strings, a reconciler, label-scoped cleanup, no license gates, a migration wizard from both) only count once people can see the code.
+Now that the code is readable by anyone, the security settings in section 3 (private vulnerability reporting, secret scanning, push protection, Dependabot, branch rules) are no longer launch-day polish: turn them on first, before any announcement.
+
+Why now: Coolify (~66k stars) and Dokploy (~38k) win on distribution, not on features (competitor research of November 2026, kept outside the repository). LogiStack's differentiators (no shell strings, a reconciler, label-scoped cleanup, no license gates, a migration wizard from both) only count once people can see the code.
 
 ## 1. License
 
@@ -19,30 +21,33 @@ Before launch, confirm one thing with a lawyer if in doubt: Logical Tech holds t
 
 Do not launch until all of these are true:
 
-- [ ] **P0 security merged** into `main`: the instance-admin role (any org admin can update the instance today, `routes/updates.ts`, `routes/instance-settings.ts`), SSRF DNS pinning, API key rate limits, unique indexes on SSO and 2FA rows (research, P0 items 3 and 4). A launch that leads with a security page cannot ship with a known authorization gap of the kind it criticises.
+- [ ] **P0 security merged** into `main`. A launch that leads with a security page cannot ship with a known authorization gap of the kind it criticises.
+  - [x] Instance-admin role guarding instance-level routes (`53e5c55`), SSRF DNS pinning for user-given S3 and AI endpoints (`12d362f`), sign-in and API key rate limits in Redis (`23b98a7`), all on `main` through `71bb129`.
+  - [x] The November 2026 audit fixes (`docs/security-audit-2026-11.md`, `247d44f`, `d03d777`) are on `main`.
+  - [ ] Unique indexes on SSO and 2FA rows: not done yet.
 - [ ] **Real VPS validation, by the owner**: a clean install on a fresh VPS, the setup wizard with `--public-setup`, a deploy from GitHub, a domain with Let's Encrypt, a backup and restore, an in-app update between two published releases.
 - [ ] **Multi-node validation, by the owner**: a 3-node Swarm, a node added from the dashboard, a service spread across nodes, a node drained and lost, backups and schedules on the node that holds the data.
 - [ ] **Migrations on real installs, by the owner**: the wizard run on a real Dokploy and a real Coolify server, end to end through **Remove**. These are the main acquisition channel; the ten-minute guide must hold.
-- [ ] **A stable release tagged** on `main` with these changes, its images public on ghcr.io (one-time click per package, `docs/INSTALL.md`, "Publishing a release"), and `install.sh` served from `stack.logicaltech.it`.
+- [ ] **A stable release tagged** on `main` with these changes (as of 2026-12-03, `v0.10.0` points at a `develop` commit that `main` does not contain yet; promote it or tag again from `main`), its images public on ghcr.io (one-time click per package, `docs/INSTALL.md`, "Publishing a release"), and `install.sh` served from `stack.logicaltech.it`.
 - [ ] **Release channels live**: `release.yml` with the nightly schedule is on `main` (schedules run only from the default branch's copy), one nightly and one beta have published, and an instance on each channel sees them.
-- [ ] **Secrets and history checked**: `gitleaks detect` (or GitHub secret scanning once public) over the whole history, no customer names in fixtures, no internal hostnames in docs. Rotate anything found before the repository goes public; rewriting history is not enough.
+- [ ] **Secrets and history checked**: the history is already public, so turn on GitHub secret scanning now and run `gitleaks detect` over the whole history; check for customer names in fixtures and internal hostnames in docs. Rotate anything found at once: rewriting history does not help once a commit has been public.
 - [ ] **Docs and site deployed** with the three launch pages: Security model, Migrate in 10 minutes, No license gates.
 - [ ] **The research numbers re-checked** on launch day: the advisory counts on the Security model page, the README and the site are dated "12 months up to November 2026". Update them, or the date, if the launch slips.
 
 ## 3. GitHub settings to change (owner only)
 
-None of these were changed. In `logical-tech/logistack` › **Settings**:
+Only visibility has changed. State read from the GitHub API on 2026-12-03 is noted in brackets. In `logical-tech/logistack` › **Settings**:
 
-- [ ] **General › Features**: turn on **Discussions** (the issue template's config links to it), keep **Issues**, turn off **Wiki** and **Projects** unless used.
-- [ ] **General › Pull Requests**: allow squash merging only, default message "Pull request title and description", turn on "Always suggest updating pull request branches" and "Automatically delete head branches".
-- [ ] **Code security**: turn on **Private vulnerability reporting** (`SECURITY.md` and the issue template link to it), **Dependency graph**, **Dependabot alerts**, **Dependabot security updates**, **Secret scanning** and **Push protection**, and **CodeQL** default setup for JavaScript/TypeScript and Actions.
-- [ ] **Branches**: a ruleset on `main` and `develop`: require a pull request, require the `ci` checks, block force pushes and deletion.
+- [ ] **General › Features**: turn on **Discussions** (the issue template's config links to it), keep **Issues**, turn off **Wiki** and **Projects** unless used. [Discussions off, Wiki off, Projects on.]
+- [ ] **General › Pull Requests**: allow squash merging only, default message "Pull request title and description", turn on "Always suggest updating pull request branches" and "Automatically delete head branches". [All three merge methods on, auto-delete off.]
+- [ ] **Code security**: turn on **Private vulnerability reporting** (`SECURITY.md` and the issue template link to it), **Dependency graph**, **Dependabot alerts**, **Dependabot security updates**, **Secret scanning** and **Push protection**, and **CodeQL** default setup for JavaScript/TypeScript and Actions. [Private vulnerability reporting, secret scanning, push protection and Dependabot security updates all off. **Do this first.**]
+- [ ] **Branches**: a ruleset on `main` and `develop`: require a pull request, require the `ci` checks, block force pushes and deletion. [No rulesets, `main` unprotected.]
 - [ ] **Actions › General**: "Require approval for all outside collaborators" for workflows from forks; default `GITHUB_TOKEN` permissions read-only (the workflows already declare their own).
 - [ ] **Discussions** categories: Announcements (maintainers only), Q&A, Ideas, Show and tell, Migrations.
-- [ ] **About**: description "Open-source self-hosted PaaS on Docker Swarm. A reconciler, no shell strings, no license gates.", website `https://stack.logicaltech.it`, topics `paas`, `self-hosted`, `docker-swarm`, `caddy`, `heroku-alternative`, `dokploy-alternative`, `coolify-alternative`, `devops`.
+- [ ] **About**: description "Open-source self-hosted PaaS on Docker Swarm. A reconciler, no shell strings, no license gates.", website `https://stack.logicaltech.it`, topics `paas`, `self-hosted`, `docker-swarm`, `caddy`, `heroku-alternative`, `dokploy-alternative`, `coolify-alternative`, `devops`. [Description "LogiStack: self-hosted PaaS", no website, no topics.]
 - [ ] **Social preview** image: the site's Open Graph image.
 - [ ] **Packages**: each of the four ghcr.io packages linked to the repository and public.
-- [ ] Finally, **Danger Zone › Change visibility** to public.
+- [x] **Danger Zone › Change visibility** to public. Done before 2026-12-03.
 
 ## 4. Repository hygiene (done in this branch)
 
@@ -66,7 +71,7 @@ Day order matters: the post that brings traffic goes out only when everything it
 
 **Launch day (a Tuesday or Wednesday, 15:00 to 16:00 CET, which is morning in the US)**
 
-- [ ] Make the repository public; check the README renders, the install command works from a clean VPS, and ghcr.io images pull without credentials.
+- [ ] The repository is already public: check the README renders, the install command works from a clean VPS, and ghcr.io images pull without credentials.
 - [ ] **Show HN**: "Show HN: LogiStack, a self-hosted PaaS with a reconciler and no shell strings". The first comment, written in advance, says who builds it, why, what is different, what is not done yet (no HA control plane yet, young project), and links the security model and the migration guide. Stay in the thread for the first four hours and answer everything, critics first.
 - [ ] **r/selfhosted**: a text post, not a link post, following the subreddit's self-promotion rules: what it is, screenshots, the migration path, the license, an honest "what's missing" list. Post a few hours after Show HN, not at the same time.
 - [ ] Publish the blog post on the site and cross-post it to dev.to or Hashnode with a canonical link.
