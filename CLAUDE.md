@@ -2,7 +2,9 @@
 
 Self-hosted PaaS (Dokploy/Coolify alternative). Full design and rationale: `docs/PIANO.md` (Italian). Code, identifiers and comments in English; UI copy in English.
 
-Private repo `logical-tech/logistack` (SSH host `github-logical`). Never copy code from Dokploy or Coolify; ideas only.
+Public repo `logical-tech/logistack` (SSH host `github-logical`), Apache-2.0. Never copy code from Dokploy or Coolify; ideas only.
+
+Because the repo is public, everything committed (code, docs, fixtures, commit messages) is readable by anyone: no secrets, customer names, internal hostnames or private infrastructure details. Report vulnerabilities through `SECURITY.md`, never in a public issue or commit message before the fix ships.
 
 ## Layout
 
