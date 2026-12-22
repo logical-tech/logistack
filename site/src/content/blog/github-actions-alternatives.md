@@ -45,9 +45,9 @@ Buildkite runs the dashboard and scheduler for you while every job executes on a
 
 ### Semaphore
 
-Semaphore connects to GitHub, GitLab and Bitbucket, so you can leave GitHub Actions without moving your code. Pipelines are YAML files in `.semaphore/`, with a visual editor on top. A `change_in` condition skips the parts of a monorepo that a commit did not touch, and promotions start a deploy pipeline automatically or by hand. The cloud runs Linux (x64 and ARM) and macOS machines, bills per minute with no seat fee, and includes a monthly credit.
+Semaphore connects to GitHub, GitLab and Bitbucket, so you can leave GitHub Actions without moving your code. Pipelines are YAML files in `.semaphore/`, with a visual editor on top. A `change_in` condition skips the parts of a monorepo that a commit did not touch, and promotions, in the cloud and Enterprise editions, start a deploy pipeline automatically or by hand. The cloud runs Linux (x64 and ARM) and macOS machines, bills per minute with no seat fee, and includes a monthly credit.
 
-You can also host it yourself. The Community Edition is Apache 2.0, but the docs ask for at least 8 vCPUs and 16 GB of RAM, and the [feature comparison](https://docs.semaphore.io/getting-started/features) lists promotions, OIDC and audit logs only for the cloud and Enterprise editions. If your reason for leaving is the bill, note that cloud jobs on your own agents still cost a per-minute fee. Workflows need rewriting, because the YAML is not compatible with GitHub Actions.
+If you prefer to run it yourself, the Community Edition is free and open source under Apache 2.0, and includes the visual editor, monorepo support and test reports. Plan for a server with at least 8 vCPUs and 16 GB of RAM. On the cloud you can also attach your own agents, at a lower per-minute rate than the hosted machines. Pipelines use Semaphore's own YAML format, so set aside some time to port your workflows.
 
 ### CircleCI
 
