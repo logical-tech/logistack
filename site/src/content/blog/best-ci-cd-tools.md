@@ -38,11 +38,9 @@ Weak spots: debugging YAML expressions, third-party actions that you must pin an
 
 ### Semaphore
 
-A CI/CD service that is independent of your Git host. It connects to GitHub, GitLab and Bitbucket, and comes as a hosted cloud, a self-hosted Community Edition under Apache 2.0 and a commercial Enterprise Edition. Pipelines are YAML files in `.semaphore/`, which you can also edit in a visual editor. For monorepos, a `change_in` condition runs a block only when matching files changed. Promotions chain pipelines, so a passing build can start a deploy automatically or wait for someone to press the button.
+A CI/CD service that is independent of your Git host. It connects to GitHub, GitLab and Bitbucket, and comes as a hosted cloud, a self-hosted Community Edition under Apache 2.0 and a commercial Enterprise Edition. Pipelines are YAML files in `.semaphore/`, which you can also edit in a visual editor. For monorepos, a `change_in` condition runs a block only when matching files changed. In the cloud and Enterprise editions, promotions chain pipelines, so a passing build can start a deploy automatically or wait for someone to press the button.
 
 The cloud bills per minute with no seat fee and includes a monthly credit. Jobs on your own agents are billed per minute too, at a lower rate.
-
-Weak spots: the [feature comparison](https://docs.semaphore.io/getting-started/features) lists promotions, OIDC and audit logs for the cloud and Enterprise editions, not for Community. Self-hosting is also heavy for a small team: the docs ask for at least 8 vCPUs and 16 GB of RAM before you add agents.
 
 ### GitLab CI/CD
 
