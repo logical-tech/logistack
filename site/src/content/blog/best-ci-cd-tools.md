@@ -1,6 +1,6 @@
 ---
 title: "Best CI/CD tools in 2026: hosted, self-hosted and open source"
-description: "The best CI/CD tools compared: GitHub Actions, GitLab CI, Jenkins, Buildkite, Woodpecker, Argo CD and more, with a table and a pick for each team."
+description: "The best CI/CD tools compared: GitHub Actions, Semaphore, GitLab CI, Jenkins, Buildkite, Argo CD and more, with a table and a pick for each team."
 date: 2026-11-08
 category: Deployment
 keywords: best ci/cd tools, ci/cd tools, continuous integration tools, continuous deployment tools, open source ci/cd
@@ -28,11 +28,21 @@ Most teams use a general-purpose CI system for the first job and something else 
 
 ## The best CI/CD tools, one by one
 
+The order is not a ranking. Match the tool to your situation.
+
 ### GitHub Actions
 
 The default if your code is on GitHub. Workflows are YAML files in `.github/workflows`, triggered by any repository event. Its strength is the marketplace: thousands of reusable actions for setup, caching, cloud logins and notifications. Hosted runners cover Linux, Windows, macOS and arm64, and you can attach your own machines as [self-hosted runners](/blog/self-hosted-github-actions-runners/).
 
 Weak spots: debugging YAML expressions, third-party actions that you must pin and audit, and per-minute costs on private repositories once you outgrow the free allowance. It only works with GitHub.
+
+### Semaphore
+
+A CI/CD service that is independent of your Git host. It connects to GitHub, GitLab and Bitbucket, and comes as a hosted cloud, a self-hosted Community Edition under Apache 2.0 and a commercial Enterprise Edition. Pipelines are YAML files in `.semaphore/`, which you can also edit in a visual editor. For monorepos, a `change_in` condition runs a block only when matching files changed. Promotions chain pipelines, so a passing build can start a deploy automatically or wait for someone to press the button.
+
+The cloud bills per minute with no seat fee and includes a monthly credit. Jobs on your own agents are billed per minute too, at a lower rate.
+
+Weak spots: the [feature comparison](https://docs.semaphore.io/getting-started/features) lists promotions, OIDC and audit logs for the cloud and Enterprise editions, not for Community. Self-hosting is also heavy for a small team: the docs ask for at least 8 vCPUs and 16 GB of RAM before you add agents.
 
 ### GitLab CI/CD
 
@@ -79,6 +89,7 @@ Heroku, Render, Railway and self-hosted PaaS tools build and deploy straight fro
 | Tool | Main job | Hosting | Pipeline format | License | Best for |
 |---|---|---|---|---|---|
 | GitHub Actions | CI, simple CD | Hosted, own runners optional | YAML | Proprietary (runner is MIT) | Code on GitHub |
+| Semaphore | CI and CD | Hosted or self-hosted | YAML | Apache 2.0 (Enterprise Edition is commercial) | CI/CD independent of the Git host |
 | GitLab CI/CD | CI and CD | Hosted or self-managed | YAML | Open core | All-in-one on GitLab |
 | Jenkins | CI and CD | Self-hosted | Groovy | MIT | Legacy and unusual needs |
 | CircleCI | CI | Hosted or server | YAML | Proprietary | Dedicated hosted CI |
@@ -96,7 +107,7 @@ Use GitHub Actions for tests. For deploys, either call your platform's API from 
 
 ### You want everything on your own servers
 
-Run Gitea or Forgejo with their built-in Actions, or add Woodpecker. Pair it with a self-hosted PaaS for deploys so you are not maintaining SSH scripts. The [GitHub Actions alternatives](/blog/github-actions-alternatives/) guide goes deeper on this path.
+Run Gitea or Forgejo with their built-in Actions, or add Woodpecker. Semaphore's Community Edition is a larger option if you have a server to spare for it. Pair your CI with a self-hosted PaaS for deploys so you are not maintaining SSH scripts. The [GitHub Actions alternatives](/blog/github-actions-alternatives/) guide goes deeper on this path.
 
 ### You run Kubernetes
 
@@ -104,7 +115,7 @@ GitHub Actions or GitLab CI to build and push images, Argo CD or Flux to deploy 
 
 ### You have a large monorepo and long builds
 
-Buildkite with your own agents, or GitLab CI with well-tuned rules. Combine either with path filtering so a change to one app does not rebuild everything.
+Buildkite with your own agents, Semaphore with `change_in` conditions, or GitLab CI with well-tuned rules. Whichever you choose, use path filtering so a change to one app does not rebuild everything.
 
 ### You inherited Jenkins
 
@@ -131,7 +142,7 @@ GitHub Actions has the widest use among new projects because it ships with GitHu
 
 ### Are there free open-source CI/CD tools?
 
-Yes. Jenkins, Woodpecker, Forgejo Actions, Gitea Actions, Concourse, Argo CD and Flux are all open source. You pay with the servers and the time to maintain them.
+Yes. Jenkins, Woodpecker, Semaphore's Community Edition, Forgejo Actions, Gitea Actions, Concourse, Argo CD and Flux are all open source. You pay with the servers and the time to maintain them.
 
 ### Do I need a separate CD tool if I use GitHub Actions?
 
