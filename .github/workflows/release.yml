@@ -220,6 +220,8 @@ jobs:
   # Bun cross-compiles the linux binaries, and the darwin ones need an ad-hoc signature to run.
   cli:
     needs: prepare
+    # Nothing to release on a skipped nightly, so don't wait for a macOS runner.
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: macos-15
     timeout-minutes: 15
     permissions:
