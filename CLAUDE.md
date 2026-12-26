@@ -18,7 +18,7 @@ Because the repo is public, everything committed (code, docs, fixtures, commit m
 ## Rules (non-negotiable)
 
 1. **Desired state lives in Postgres; a reconciler converges Docker and Caddy to it.** Every operation is idempotent.
-2. **Compilers are pure.** `compileService(row) -> Docker ServiceSpec`, `compileProxy(domains) -> Caddy JSON`. No I/O inside; snapshot-test them.
+2. **Compilers are pure.** `compileService(row) -> Docker ServiceSpec`, `compileProxy(domains) -> Caddy JSON`. No I/O inside; test their output.
 3. **No shell strings.** Docker via Engine API over the Unix socket. External tools via `Bun.spawn([...argv])`, never `sh -c`. Secrets go through env or stdin, never argv.
 4. **Every Docker object we create carries labels** `logistack.managed=true`, `logistack.resource=<uuid>`, `logistack.kind=<kind>`, `logistack.org=<orgId>`. Cleanup only ever touches objects with `logistack.managed=true`.
 5. **Docker names derive from IDs** (`ls-svc-<shortid>`), never from user-entered names.

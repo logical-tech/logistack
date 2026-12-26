@@ -27,14 +27,14 @@ The API listens on `http://localhost:3000`. The dashboard runs on `http://localh
 bun run check
 ```
 
-`check` runs `typecheck`, `biome check .`, and `bun test`. Integration tests start their own `ls-test-*` Postgres and Redis containers, and skip when `docker info` fails. The `packages/db` tests run only when `TEST_DATABASE_URL` is set.
+`check` runs `typecheck`, `biome check .`, and `bun test`. Integration tests start their own `ls-test-*` Postgres and Redis containers, and skip when `docker info` fails.
 
 ## Rules for code
 
 `CLAUDE.md` lists the rules every change follows. The ones reviewers check first:
 
 - Desired state lives in Postgres, and the reconciler converges Docker and Caddy to it. Every operation is idempotent.
-- Compilers are pure and have snapshot tests.
+- Compilers are pure and have tests on their output.
 - Never build shell strings. Call Docker through the Engine API and other tools with `Bun.spawn([...argv])`. Pass secrets through env or stdin.
 - Parse external input with zod at the boundary.
 - Do not copy code from Dokploy or Coolify.
@@ -50,7 +50,7 @@ An update migrates before it replaces the api and the worker, so the previous re
 - Do not drop, rename or tighten anything the previous release reads or writes. Split such a change across two releases: the first stops using the old shape, the next removes it.
 - Old code must tolerate what it does not know, such as a new enum value in a row.
 
-`packages/db/test/migration-compat.test.ts` fails on a dropping, renaming or tightening statement. When the previous release no longer uses what the statement removes, put `-- logistack:contract <why>` on its own line in the migration.
+`packages/db/test/migrations.test.ts` fails on a dropping, renaming or tightening statement. When the previous release no longer uses what the statement removes, put `-- logistack:contract <why>` on its own line in the migration.
 
 Agents talk to the server over a versioned protocol (`AGENT_PROTOCOL_VERSION`) and announce their capabilities in `hello`. The server updates first, so it must accept the previous release's agents. A new agent request needs a new capability, checked before the server sends it.
 
