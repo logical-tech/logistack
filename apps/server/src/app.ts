@@ -219,6 +219,8 @@ export function createApp(deps: Deps, opts: { actor?: Actor } = {}) {
 		await next();
 	});
 	app.use(requestLogger);
+	// JSON only: an event stream must not wait in a compressor.
+	app.use("/api/*", compress({ contentTypeFilter: /^application\/json\b/ }));
 	// Bun.serve allows object-sized bodies for storage uploads and database restores; everything else keeps the old ceiling.
 	const limited = bodyLimit({
 		maxSize: 128 * 1024 * 1024,
