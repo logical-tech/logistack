@@ -125,6 +125,17 @@ describe.skipIf(!hasDocker)("domains", () => {
 			expect(
 				(await add("owner", w.web, at("borrowed.example.com", extra))).status,
 			).toBe(404);
+		// Nor does anyone learn whether it is in use.
+		const id = await added(theirs, at("in-use.rival.com"), "outsider");
+		await w.db
+			.update(domain)
+			.set({ cert: "custom", customCertificateId: "crt-b" })
+			.where(eq(domain.id, id));
+		const remove = async (who: Who) =>
+			(await w.as(who, "DELETE", "/certificates/crt-b")).status;
+		expect([await remove("owner"), await remove("outsider")]).toEqual([
+			404, 409,
+		]);
 		// A record is deleted with its domain, so it must come with its provider.
 		expect(
 			(await add("owner", w.web, at("r.example.com", { dnsRecordId: "rec" })))
