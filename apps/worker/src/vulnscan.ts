@@ -135,7 +135,7 @@ export async function runTrivy(
 			);
 		return TrivyReport.parse(JSON.parse(out));
 	} finally {
-		await ctx.docker.containers.remove(Id, true).catch(() => {});
+		await ctx.docker.containers.remove(Id, true, true).catch(() => {});
 	}
 }
 
@@ -408,5 +408,5 @@ async function sweepContainers(ctx: Ctx) {
 			c.Names.some((n) => n.replace(/^\//, "").startsWith(prefix)) &&
 			c.State !== "running"
 		)
-			await ctx.docker.containers.remove(c.Id, true).catch(() => {});
+			await ctx.docker.containers.remove(c.Id, true, true).catch(() => {});
 }

@@ -42,7 +42,7 @@ async function cleanup() {
 	await Bun.sleep(5000);
 	for (const c of await docker.containers.list({ name: [PREFIX] }, true))
 		if (c.Names.some((n) => n.startsWith(`/${PREFIX}`)))
-			await docker.containers.remove(c.Id, true).catch(() => {});
+			await docker.containers.remove(c.Id, true, true).catch(() => {});
 }
 
 setLogLevel("silent");

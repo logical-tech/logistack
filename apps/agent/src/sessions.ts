@@ -288,7 +288,9 @@ export function createSessions(
 				} finally {
 					clearTimeout(timer);
 					if (ephemeral)
-						await docker.containers.remove(ephemeral, true).catch(() => {});
+						await docker.containers
+							.remove(ephemeral, true, true)
+							.catch(() => {});
 				}
 				await link.sendStream(result);
 			},
@@ -439,7 +441,7 @@ async function createJobContainer(
 	try {
 		await docker.containers.start(Id);
 	} catch (e) {
-		await docker.containers.remove(Id, true).catch(() => {});
+		await docker.containers.remove(Id, true, true).catch(() => {});
 		throw e;
 	}
 	return Id;
