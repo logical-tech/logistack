@@ -354,7 +354,6 @@ export async function startAgent(t: TestWorker) {
 				LOGISTACK_AGENT_TOKEN_PATH: join(t.workDir, "node-token"),
 				LOGISTACK_NODE_ID: nodeId,
 				LOGISTACK_NODE_HOSTNAME: "test-node",
-				LOGISTACK_AGENT_INTERVAL_MS: "1000",
 				LOGISTACK_AGENT_METRICS_PORT: "0",
 			},
 			stdout: "ignore",

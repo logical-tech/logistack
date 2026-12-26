@@ -17,6 +17,7 @@ import { unfreeze } from "../src/coolify.ts";
 import { decommission } from "../src/decommission.ts";
 import { cutOver, rollBack } from "../src/migration.ts";
 import { switchProxy } from "../src/proxy-switch.ts";
+import { guardDockerObjects, removeDockerObjects } from "./cleanup.ts";
 import {
 	BUSYBOX,
 	docker,
@@ -149,16 +150,7 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 	}, 60_000);
 	afterAll(async () => {
 		if (!t) return;
-		Bun.spawnSync(
-			[
-				"docker",
-				"node",
-				"update",
-				"--label-rm",
-				t.ctx.cfg.LS_INGRESS_LABEL,
-			].concat(node),
-			{ stdout: "ignore", stderr: "ignore" },
-		);
+		removeDockerObjects(`label:${t.ctx.cfg.LS_INGRESS_LABEL}`);
 		await t.stop();
 	}, 60_000);
 
@@ -453,6 +445,7 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 			switchProxy(t.ctx, await addMigration("dokploy")),
 		).rejects.toThrow("no node is");
 		expect(inspect(n("traefik"), "{{.State.Status}}")).toBe("running");
+		guardDockerObjects(`label:${label}`);
 		docker("node", "update", "--label-add", `${label}=pending`, node);
 
 		const caddy = t.ctx.cfg.LS_CADDY_SERVICE;
