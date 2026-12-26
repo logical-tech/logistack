@@ -11,6 +11,7 @@ import {
 	s3Destination,
 	schedule,
 	scheduleRun,
+	service,
 } from "@logistack/db";
 import { eq } from "drizzle-orm";
 import type { HomeFault } from "../src/home-faults.ts";
@@ -249,6 +250,17 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 			managed("*.example.com", 1, 5),
 		]);
 		expect(await faults()).toEqual(["certificate shop.example.com"]);
+		const desired = (desiredState: "running" | "stopped") =>
+			db.update(service).set({ desiredState });
+		await db.update(domain).set({ status: "error" });
+		await desired("stopped");
+		expect(await faults()).toEqual([]);
+		await desired("running");
+		expect(await faults()).toEqual([
+			"certificate shop.example.com",
+			"domain shop.example.com",
+		]);
+		await db.update(domain).set({ status: "active" });
 		await stored([late, managed("shop.example.com", 0, 90)]);
 		expect(await faults()).toEqual([]);
 
@@ -268,6 +280,9 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 			.update(domain)
 			.set({ cert: "custom", customCertificateId: upload?.id });
 		expect(await faults()).toEqual(["uploaded_certificate Wildcard"]);
+		await desired("stopped");
+		expect(await faults()).toEqual([]);
+		await desired("running");
 		await db.update(certificate).set({ notAfter: at(60 * DAY) });
 		expect(await faults()).toEqual([]);
 	});

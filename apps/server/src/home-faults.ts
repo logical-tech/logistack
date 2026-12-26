@@ -67,9 +67,9 @@ const fault = (r: Row): HomeFault => ({
 	error: r.error,
 });
 
-/** The organization's services outside archived projects. */
+/** The organization's services outside archived projects. A stopped one serves no hostname. */
 const services = (organizationId: string) => sql`
-	select s.id as service_id, s.name as service, p.id as project_id, p.name as project
+	select s.id as service_id, s.name as service, s.desired_state, p.id as project_id, p.name as project
 	from project p
 	join environment e on e.project_id = p.id
 	join service s on s.environment_id = e.id
@@ -144,14 +144,14 @@ export async function homeFaults(
 		select 'domain', d.id, d.hostname, project_id, project, service_id, service, d.updated_at,
 			left(d.status_message, 300), null, null
 		from svc join domain d using (service_id)
-		where d.status = 'error'
+		where d.status = 'error' and svc.desired_state = 'running'
 		union all
 		select 'uploaded_certificate', c.id, c.name, null, null, null, null, c.not_after, null, null, null
 		from certificate c
 		where c.organization_id = ${organizationId}
 			and c.not_after <= ${new Date(now.getTime() + CERT_DAYS * DAY).toISOString()}::timestamptz
-			and exists (select from domain d
-				where d.custom_certificate_id = c.id and d.https and d.cert = 'custom')`);
+			and exists (select from svc join domain d using (service_id)
+				where svc.desired_state = 'running' and d.custom_certificate_id = c.id and d.https and d.cert = 'custom')`);
 	return rows.flatMap((r) => {
 		if (r.kind !== "backup_missing") return [fault(r)];
 		const [due] = nextRuns(
@@ -188,7 +188,7 @@ export async function certificateFaults(
 		with svc as (${services(organizationId)})
 		select d.hostname, project_id, project, service_id, service
 		from svc join domain d using (service_id)
-		where d.https and d.cert = 'auto' and not d.tunnel
+		where d.https and d.cert = 'auto' and not d.tunnel and svc.desired_state = 'running'
 		union all
 		select hostname, null, null, null, null from status_page
 		where organization_id = ${organizationId} and published and hostname is not null
