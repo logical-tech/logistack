@@ -361,6 +361,53 @@ describe.skipIf(!hasDocker)("people and their rights", () => {
 		await w.ok("viewer", "DELETE", `/grants/${g.id}`);
 	});
 
+	test("a service account, a key or a role never carries more than whoever hands it out holds", async () => {
+		const account = (name: string, role: string) =>
+			w.ok("owner", "POST", "/service-accounts", { name, role });
+		const boss = await account("boss", "owner");
+		const helper = await account("helper", "viewer");
+		const keyOf = (ownerId: string, extra: object = {}) =>
+			w.ok("owner", "POST", "/api-keys", { name: "k", ownerId, ...extra });
+		const bossKey = await keyOf(boss.id);
+		const narrowKey = await keyOf(boss.id, {
+			scopes: [{ role: "viewer", scope: org(w.A) }],
+		});
+		// Runs the people of the organization, but not its services.
+		await w.ok("owner", "POST", "/roles", {
+			name: "hr",
+			actions: ["read", "admin"],
+		});
+		const hr = { cookie: await w.person("hr", w.A, "hr") };
+		const invite = (role: string, grants?: object[]) => ({
+			...{ email: `${crypto.randomUUID()}@example.com`, role, grants },
+		});
+		const developer = { role: "developer", scope: org(w.A) };
+		const cases: [Who | typeof hr, string, string, unknown, number][] = [
+			["admin", "POST", "/api-keys", { name: "x", ownerId: boss.id }, 403],
+			["admin", "POST", `/api-keys/${bossKey.id}/rotate`, undefined, 403],
+			["admin", "DELETE", `/service-accounts/${boss.id}`, undefined, 403],
+			["admin", "POST", `/api-keys/${narrowKey.id}/rotate`, undefined, 201],
+			["admin", "POST", "/api-keys", { name: "x", ownerId: helper.id }, 201],
+			["owner", "POST", `/api-keys/${bossKey.id}/rotate`, undefined, 201],
+			[hr, "POST", "/service-accounts", { name: "x", role: "developer" }, 403],
+			[hr, "PATCH", `/service-accounts/${helper.id}`, { role: "admin" }, 403],
+			[hr, "PATCH", "/members/member-viewer", { role: "developer" }, 403],
+			[hr, "POST", "/invitations", invite("developer"), 403],
+			[hr, "POST", "/invitations", invite("hr", [developer]), 403],
+			[hr, "POST", "/grants", { userId: "user-guest", ...developer }, 403],
+			[hr, "POST", "/roles", { name: "ops", actions: ["deploy"] }, 403],
+			[hr, "PATCH", "/roles/hr", { actions: ["read", "admin", "delete"] }, 403],
+			[hr, "POST", "/roles", { name: "reader", actions: ["read"] }, 201],
+			[hr, "POST", "/service-accounts", { name: "x", role: "hr" }, 201],
+		];
+		const got: number[] = [];
+		for (const [who, method, path, body] of cases)
+			got.push((await w.as(who, method, path, body)).status);
+		expect(cases.map((c, i) => [c[1], c[2], got[i]])).toEqual(
+			cases.map((c) => [c[1], c[2], c[4]]),
+		);
+	});
+
 	test("a custom role means what one's own organization made of it", async () => {
 		for (const [org, actions] of [
 			[w.B, ["read", "write", "deploy", "admin"]],

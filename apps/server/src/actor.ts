@@ -124,7 +124,7 @@ export function customActions(permission: string): PermissionAction[] {
 		: [];
 }
 
-async function toGrants(
+export async function toGrants(
 	db: Db,
 	organizationId: string,
 	subjectId: string,

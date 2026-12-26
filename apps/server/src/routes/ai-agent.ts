@@ -288,7 +288,11 @@ export const aiAgent = router()
 				.set({ parts })
 				.where(eq(aiAgentMessage.id, msg.id));
 			// Tool inputs can carry secret values (secret_update, env_var_create): redacted like any diff.
-			c.set("auditDiff", { toolCallId, approved, input: redact(part.input) });
+			const { name } = part.input as { name?: string };
+			c.set("auditDiff", {
+				...{ toolCallId, approved },
+				input: redact(part.input, name),
+			});
 			// Other calls of the same answer may still wait; the run starts once all are answered.
 			const open = parts.some(
 				(p) =>

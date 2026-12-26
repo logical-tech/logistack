@@ -477,6 +477,12 @@ export const certificates = router()
 		),
 		async (c) => {
 			const { id } = c.req.valid("param");
+			const own = and(
+				eq(certificate.id, id),
+				eq(certificate.organizationId, requireActor(c).organizationId),
+			);
+			if ((await c.var.deps.db.$count(certificate, own)) === 0)
+				throw notFound("certificate");
 			const inUse = await c.var.deps.db.$count(
 				domain,
 				eq(domain.customCertificateId, id),
@@ -488,12 +494,7 @@ export const certificates = router()
 				);
 			const deleted = await c.var.deps.db
 				.delete(certificate)
-				.where(
-					and(
-						eq(certificate.id, id),
-						eq(certificate.organizationId, requireActor(c).organizationId),
-					),
-				)
+				.where(own)
 				.returning({ id: certificate.id });
 			if (deleted.length === 0) throw notFound("certificate");
 			c.set("auditResourceId", id);

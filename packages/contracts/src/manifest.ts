@@ -82,7 +82,12 @@ export const ManifestMount = z
 		z.object({
 			kind: z.literal("config"),
 			target: z.string().startsWith("/"),
-			content: z.string(),
+			content: z
+				.string()
+				.optional()
+				.describe(
+					"Left out of an export made without `read:secrets`; an existing file then keeps its content.",
+				),
 		}),
 	])
 	.meta({ id: "ManifestMount" });

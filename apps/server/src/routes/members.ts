@@ -17,6 +17,7 @@ import {
 	actionsOf,
 	assertEmailVouched,
 	assertGuestScope,
+	assertHeld,
 	assertOwnershipChange,
 	builtinRoleNames,
 	customRoleRow,
@@ -383,8 +384,7 @@ export const members = router()
 				if (g.role === "owner")
 					throw new Failure("bad_request", "ownership is organization-wide");
 				assertGuestScope(g.role, g.scope.kind);
-				await resolveRole(c, g.role);
-				await scopeResource(c, g.scope);
+				await resolveRole(c, g.role, g.scope);
 			}
 			const already = await db
 				.select({ id: member.id })
@@ -558,7 +558,7 @@ export const members = router()
 					"ownership is organization-wide; change the member's role instead",
 				);
 			assertGuestScope(input.role, input.scope.kind);
-			await resolveRole(c, input.role);
+			await resolveRole(c, input.role, input.scope);
 			const isMember = await db.$count(
 				member,
 				and(
@@ -726,6 +726,11 @@ export const members = router()
 				),
 			);
 			if (exists > 0) throw new Failure("conflict", `role '${name}' exists`);
+			await assertHeld(
+				c,
+				{ id: name, actions },
+				{ kind: "organization", id: orgId },
+			);
 			const ordered = permissionActions.filter((a) => actions.includes(a));
 			await c.var.deps.db.transaction(async (tx) => {
 				const row = one(
@@ -771,6 +776,11 @@ export const members = router()
 			const { actions } = c.req.valid("json");
 			const row = await customRoleRow(c, name);
 			c.set("auditResourceId", row.id);
+			await assertHeld(
+				c,
+				{ id: name, actions },
+				{ kind: "organization", id: row.organizationId },
+			);
 			const ordered = permissionActions.filter((a) => actions.includes(a));
 			await c.var.deps.db.transaction(async (tx) => {
 				await tx

@@ -162,11 +162,12 @@ export function serviceVariables(
 	return { body, lines };
 }
 
-/** Pure: config files whose content differs, by target. */
+/** Pure: config files whose content differs, by target; one without content keeps what it has. */
 export const changedConfigs = (have: ManifestService, want: ManifestService) =>
 	want.mounts.filter(
 		(m) =>
 			m.kind === "config" &&
+			m.content !== undefined &&
 			have.mounts.some(
 				(h) => h.kind === "config" && h.target === m.target && !same(h, m),
 			),
