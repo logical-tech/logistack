@@ -23,6 +23,7 @@ import {
 	type ServiceSpec,
 } from "@logistack/docker";
 import { REDIS_TLS_PORT } from "./db-access.ts";
+import { PG_MAX_LOCKS } from "./db-scripts.ts";
 import {
 	type DeploymentContext,
 	deploymentContextEnv,
@@ -135,6 +136,8 @@ type Engine = {
 	required: string[];
 	healthcheck: string[];
 	args?: string[];
+	/** Arguments appended to the image's own entrypoint. */
+	options?: string[];
 	/** Arguments that turn TLS on beside plain, appended to the image's own entrypoint. */
 	tlsArgs?: string[];
 };
@@ -165,6 +168,7 @@ const engines: Record<DatabaseEngine, Engine> = {
 			'pg_isready -U "${POSTGRES_USER:-postgres}" -h 127.0.0.1',
 		],
 		// The image's entrypoint puts `postgres` in front of arguments that start with a dash.
+		options: ["-c", `max_locks_per_transaction=${PG_MAX_LOCKS}`],
 		tlsArgs: [
 			"-c",
 			"ssl=on",
@@ -579,8 +583,13 @@ export function compileService(input: CompileServiceInput): ServiceSpec {
 					? { Command: ["sh", "-c", redisServer(true)] }
 					: engine?.args
 						? { Command: engine.args }
-						: input.tls && engine?.tlsArgs
-							? { Args: engine.tlsArgs }
+						: engine?.options || (input.tls && engine?.tlsArgs)
+							? {
+									Args: [
+										...(engine.options ?? []),
+										...((input.tls && engine.tlsArgs) || []),
+									],
+								}
 							: (app?.command ?? store?.args)
 								? { Args: app?.command ?? store?.args }
 								: {}),
