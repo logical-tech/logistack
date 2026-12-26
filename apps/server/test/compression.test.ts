@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
+import { Deployment, Project } from "../src/openapi.ts";
 import {
 	type Harness,
 	hasDocker,
@@ -94,6 +95,47 @@ describe.skipIf(!hasDocker)("JSON compression", () => {
 		});
 		expect(created.status).toBe(201);
 		expect(created.headers.get("content-encoding")).toBeNull();
+	});
+
+	test("projects and deployments answer a fixed set of fields", async () => {
+		const project = await send("POST", "/api/projects", { name: "Fields" });
+		const fields = Object.keys(Project.shape).sort();
+		expect(Object.keys(project).sort()).toEqual(fields);
+		const list = await send("GET", "/api/projects", undefined);
+		expect(Object.keys(list[0]).sort()).toEqual(
+			[...fields, "environments", "services"].sort(),
+		);
+		const [environment] = await send(
+			"GET",
+			`/api/projects/${project.id}/environments`,
+			undefined,
+		);
+		const service = await send(
+			"POST",
+			`/api/environments/${environment.id}/services`,
+			{
+				name: "Web",
+				spec: {
+					kind: "application",
+					source: { type: "image", image: "nginx:1.27" },
+					build: { type: "image" },
+					ports: [],
+					replicas: 1,
+					resources: {},
+					placement: [],
+				},
+			},
+		);
+		const deploy = `/api/services/${service.id}/deploy`;
+		const queued = await send("POST", deploy, {});
+		const [listed] = await send(
+			"GET",
+			`/api/services/${service.id}/deployments`,
+			undefined,
+		);
+		const documented = [...Object.keys(Deployment.shape), "imageShell"].sort();
+		expect(Object.keys(queued).sort()).toEqual(documented);
+		expect(Object.keys(listed).sort()).toEqual(documented);
 	});
 
 	test("an event stream arrives as it is written, not compressed", async () => {
