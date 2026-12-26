@@ -30,6 +30,7 @@ import {
 } from "@logistack/providers";
 import {
 	type Branding,
+	CaddyAdmin,
 	type CaddyConfig,
 	compileProxy,
 	type DnsChallenge,
@@ -73,30 +74,60 @@ type TaskWithNetworks = Task & {
 	}[];
 };
 
-/** ls-control addresses of the running Caddy tasks; each gets its own config (its admin listen). */
-/** `starting`: also tasks Swarm has not reported running yet, whose container may already be up. */
-export async function caddyAddresses(
-	ctx: Ctx,
-	starting = false,
-): Promise<string[]> {
+/**
+ * The Caddy tasks that can take a config, with their ls-control addresses; each gets its own config
+ * (its admin listen). Swarm reports a task running only after its first health check, seconds after
+ * Caddy is up, so a starting one counts as soon as its admin API answers.
+ */
+async function readyCaddys(ctx: Ctx) {
 	const tasks = (await ctx.docker.tasks.list({
 		service: [ctx.cfg.LS_CADDY_SERVICE],
 		"desired-state": ["running"],
 	})) as TaskWithNetworks[];
-	return tasks
-		.filter(
-			(t) =>
-				t.Status.State === "running" ||
-				(starting && t.Status.State === "starting"),
-		)
+	const found = tasks
+		.filter((t) => ["running", "starting"].includes(t.Status.State))
 		.flatMap((t) =>
 			(t.NetworksAttachments ?? [])
 				.filter((a) => a.Network.Spec.Name === ctx.cfg.LS_CONTROL_NETWORK)
 				.flatMap((a) =>
-					a.Addresses.map((addr) => addr.split("/")[0] as string),
+					a.Addresses.map((addr) => ({
+						taskId: t.ID,
+						state: t.Status.State,
+						address: addr.split("/")[0] as string,
+					})),
 				),
-		)
-		.sort();
+		);
+	const ready = await Promise.all(
+		found.map(
+			(c) =>
+				c.state === "running" ||
+				new CaddyAdmin(`http://${c.address}:${ADMIN_PORT}`, 1_000)
+					.getConfig()
+					.then(
+						() => true,
+						() => false,
+					),
+		),
+	);
+	return found.filter((_, i) => ready[i]);
+}
+
+/**
+ * Asks for a sync as soon as a new Caddy task is up: it answers 404 until it has its routes. Polls,
+ * because Docker's container events only cover this node and Caddy may run on others.
+ */
+export async function watchCaddy(ctx: Ctx, signal: AbortSignal) {
+	let known = new Set<string>();
+	for (; !signal.aborted; await Bun.sleep(1_000)) {
+		try {
+			const up = (await readyCaddys(ctx)).map((c) => c.taskId);
+			if (up.some((id) => !known.has(id)))
+				await enqueueProxySync(ctx.queues, "caddy task started");
+			known = new Set(up);
+		} catch {
+			// Docker or Redis is away: the next round looks again.
+		}
+	}
 }
 
 type RouteOrError =
@@ -413,10 +444,7 @@ export type SyncResult = {
 	skipped?: boolean;
 };
 
-export async function syncProxy(
-	ctx: Ctx,
-	opts: { starting?: boolean } = {},
-): Promise<SyncResult> {
+export async function syncProxy(ctx: Ctx): Promise<SyncResult> {
 	const [settings] = await ctx.db.select().from(instanceSettings);
 	const dashboardHost =
 		settings?.primaryDomain ??
@@ -597,7 +625,7 @@ export async function syncProxy(
 		}
 	}
 
-	const addresses = await caddyAddresses(ctx, opts.starting);
+	const addresses = (await readyCaddys(ctx)).map((c) => c.address).sort();
 	if (!addresses.length) {
 		log("warn", "proxy sync: no running Caddy task", {
 			service: ctx.cfg.LS_CADDY_SERVICE,
