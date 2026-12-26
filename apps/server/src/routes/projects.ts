@@ -286,6 +286,9 @@ export const projects = router()
 				path: "/projects/{id}",
 				tags: ["projects"],
 				security,
+				summary: "Delete a project and everything in it",
+				description:
+					"Removes its environments and services. The backup policies of its services go too, and with them the only key LogiStack has for their encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("project"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },
@@ -459,6 +462,9 @@ export const projects = router()
 				path: "/environments/{id}",
 				tags: ["environments"],
 				security,
+				summary: "Delete an environment and its services",
+				description:
+					"Removes the desired state of every service in it. The backup policies of its services go too, and with them the only key LogiStack has for their encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("environment"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },

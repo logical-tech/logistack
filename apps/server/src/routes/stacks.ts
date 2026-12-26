@@ -1158,7 +1158,7 @@ export const stacks = router()
 				security,
 				summary: "Delete a stack and all its services",
 				description:
-					"Removes the desired state of the stack and every service in it. The reconciler garbage-collects their Docker objects.",
+					"Removes the desired state of the stack and every service in it. The reconciler garbage-collects their Docker objects. The backup policies of its services go too, and with them the only key LogiStack has for their encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("stack"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },
