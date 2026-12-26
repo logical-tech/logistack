@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { PLUGIN_HEADERS } from "@logistack/contracts";
 import {
 	type Fetch,
 	ProviderError,
 	pluginDnsProvider,
+	pluginHeaders,
 	pluginNotificationChannel,
 	pluginProviderCall,
 	pluginSecretSource,
@@ -47,6 +49,19 @@ function fake(answer: (op: string, args: unknown[]) => unknown, status = 200) {
 	};
 	return { f, seen };
 }
+
+test("a page request's user is covered by the signature", async () => {
+	const route = { method: "GET", path: "/page" };
+	const claims = (id: string) => JSON.stringify({ id });
+	const headers = new Headers(
+		await pluginHeaders(target, route, "", claims("usr_1")),
+	);
+	const valid = () =>
+		verifyPluginRequest(target.signingSecret, headers, route, "");
+	expect(await valid()).toBe(true);
+	headers.set(PLUGIN_HEADERS.user, claims("usr_admin"));
+	expect(await valid()).toBe(false);
+});
 
 describe("plugin DNS provider", () => {
 	test("each op is a signed call with config and positional args", async () => {
