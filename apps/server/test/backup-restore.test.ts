@@ -196,6 +196,7 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		const p = await policy();
 		const run = await finished(p.id);
 		const pruned = await finished(p.id, { prunedAt: new Date() });
+		const failed = await finished(p.id, { status: "failed" });
 		const [from] = await w.db
 			.select()
 			.from(s3Destination)
@@ -216,6 +217,16 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 			.from(backupRun)
 			.where(eq(backupRun.id, run));
 		expect(row?.s3DestinationId).toBe(old);
+		const [none] = await w.db
+			.select()
+			.from(backupRun)
+			.where(eq(backupRun.id, failed));
+		expect(none?.s3DestinationId).toBeNull();
+		// Where an earlier release said a failed run went counts for nothing either.
+		await w.db
+			.update(backupRun)
+			.set({ s3DestinationId: old })
+			.where(eq(backupRun.id, failed));
 		for (const path of ["s3-destinations", "backup-destinations"])
 			expect(await w.as("owner", "DELETE", `/${path}/${old}`)).toMatchObject({
 				status: 409,

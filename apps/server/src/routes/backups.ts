@@ -539,6 +539,7 @@ export const backups = router()
 							and(
 								eq(backupRun.policyId, id),
 								eq(backupRun.kind, "backup"),
+								eq(backupRun.status, "succeeded"),
 								isNull(backupRun.s3DestinationId),
 							),
 						);
