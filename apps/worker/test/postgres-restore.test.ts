@@ -70,6 +70,7 @@ describe.skipIf(!hasSwarm)("restoring a real Postgres", () => {
 		const cut = await restore(live, small.slice(0, small.length - 2000));
 		expect(cut.code).not.toBe(0);
 		expect(cut.stderr).toContain("Nothing was changed");
+		expect(cut.stderr).not.toContain("incomplete");
 		expect(await state(live)).toBe("live 850");
 		expect(await restore(live, small)).toEqual({ code: 0, stderr: "" });
 		expect(await state(live)).toBe("backed-up 850");
@@ -83,12 +84,26 @@ describe.skipIf(!hasSwarm)("restoring a real Postgres", () => {
 			const limit = psql(t, fresh, "show max_locks_per_transaction");
 			return (await limit.catch(() => "")) === "64";
 		});
+		const half = await restore(fresh, large.slice(0, large.length - 2000));
+		expect(half.code).not.toBe(0);
+		expect(half.stderr).toContain(
+			"The database is incomplete. Restore it again.",
+		);
+		expect(half.stderr).not.toContain("Nothing was changed");
+		await psql(
+			t,
+			fresh,
+			"do $$ declare n text; begin for n in select tablename from pg_tables where schemaname = 'public' loop execute 'drop table ' || n; commit; end loop; end $$",
+		);
 		expect(await restore(fresh, large)).toEqual({ code: 0, stderr: "" });
 		expect(await state(fresh)).toBe("backed-up 2000");
+		const damaged = await restore(fresh, small.slice(0, small.length - 2000));
+		expect(damaged.stderr).toContain("Nothing was changed");
+		expect(damaged.stderr).not.toContain("Deploy this database once");
 		await psql(t, fresh, "update t1 set note = 'live'");
 		const full = await restore(fresh, large);
 		expect(full.stderr).toContain("out of shared memory");
-		expect(full.stderr).toContain("deploy this database once");
+		expect(full.stderr).toContain("Deploy this database once");
 		expect(await state(fresh)).toBe("live 2000");
 	}, 180_000);
 

@@ -80,13 +80,19 @@ user=${pgUser} db=${pgDb}
 ask() { psql -X -At -U "$user" -d "$db" -c "$1" </dev/null; }
 tables=$(ask "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'm', 'v', 'S', 'f') and n.nspname <> 'information_schema' and n.nspname not like 'pg\\_%'")
 if [ "$tables" = 0 ]; then
-  pg_restore --exit-on-error --clean --if-exists -U "$user" -d "$db"
+  pg_restore --exit-on-error --clean --if-exists -U "$user" -d "$db" || {
+    code=$?
+    echo "The database is incomplete. Restore it again." >&2
+    exit $code
+  }
   exit
 fi
-pg_restore --single-transaction --clean --if-exists -U "$user" -d "$db" || {
+err=$(pg_restore --single-transaction --clean --if-exists -U "$user" -d "$db" 2>&1) || {
   code=$?
-  echo "Nothing was changed." >&2
-  [ "$(ask "show max_locks_per_transaction")" -ge ${PG_MAX_LOCKS} ] || echo "If it ran out of shared memory, deploy this database once, which raises its lock limit, and restore again." >&2
+  printf '%s\\n' "$err" "Nothing was changed." >&2
+  case $err in *"out of shared memory"*)
+    [ "$(ask "show max_locks_per_transaction")" -ge ${PG_MAX_LOCKS} ] || echo "Deploy this database once, which raises its lock limit, and restore again." >&2
+  esac
   exit $code
 }`;
 
