@@ -454,6 +454,8 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 			...["--label", `logistack.test=${t.tag}`, "--mode", "global"],
 			...["--constraint", `node.labels.${label} == true`],
 			...["--publish", `mode=host,published=${port},target=8080`],
+			// As in install/stack.yml: without a healthcheck Swarm calls it running before it exits.
+			...["--health-cmd", "true", "--health-interval", "500ms"],
 			...["--restart-delay", "1s", BUSYBOX, "false"],
 		);
 		const body = async () => (await fetch(`http://127.0.0.1:${port}/`)).text();
