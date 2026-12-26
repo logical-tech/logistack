@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -35,9 +35,20 @@ export function ConfirmDialog({
 	onConfirm: () => void;
 	children?: ReactNode;
 }) {
+	// Opened without a trigger, so the dialog itself does not know where focus came from.
+	const cameFrom = useRef<Element | null>(null);
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="sm:max-w-md">
+			<DialogContent
+				className="sm:max-w-md"
+				onOpenAutoFocus={() => {
+					cameFrom.current = document.activeElement;
+				}}
+				onCloseAutoFocus={(e) => {
+					e.preventDefault();
+					if (cameFrom.current instanceof HTMLElement) cameFrom.current.focus();
+				}}
+			>
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 					<DialogDescription>{description}</DialogDescription>
