@@ -57,7 +57,7 @@ const ours = (kind: string) =>
 
 /** Removes objects named `ls-test-stkprev-*`; the harness removes its own containers. */
 async function cleanup() {
-	quiet("docker", "rm", "-f", CADDY);
+	quiet("docker", "rm", "-f", "-v", CADDY);
 	for (const s of ours("service")) quiet("docker", "service", "rm", s);
 	for (let i = 0; i < 60; i++) {
 		const left = docker(
@@ -112,8 +112,9 @@ describe.skipIf(!enabled)("stack previews on the real Swarm", () => {
 
 	beforeAll(async () => {
 		await cleanup();
-		quiet("docker", "pull", "-q", "busybox:1.37");
-		h = await startHarness({ area: "stkprev", label: "stkprev" });
+		if (quiet("docker", "image", "inspect", "busybox:1.37").exitCode !== 0)
+			quiet("docker", "pull", "-q", "busybox:1.37");
+		h = await startHarness();
 		for (const net of ["control", "ingress"])
 			docker(
 				"network",

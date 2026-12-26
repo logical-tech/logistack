@@ -80,8 +80,6 @@ describe.skipIf(!hasDocker)("community templates", () => {
 		body = JSON.stringify({ keyId: pub, payload, signature });
 		index = Bun.serve({ port: 0, fetch: () => new Response(body) });
 		h = await startHarness({
-			area: "plugtpl",
-			label: "plugtpl",
 			env: {
 				LS_TEMPLATE_INDEX_URL: `${index.url.href}v1/index`,
 				LS_TEMPLATE_INDEX_KEYS: pub,

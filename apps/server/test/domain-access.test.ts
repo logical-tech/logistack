@@ -44,7 +44,7 @@ describe.skipIf(!hasDocker)("domain access rules", () => {
 		(await h.deps.db.select().from(domain).where(eq(domain.id, id)))[0]?.access;
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "qw49", label: "qw49" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = await h.call(

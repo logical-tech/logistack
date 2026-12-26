@@ -27,7 +27,7 @@ describe.skipIf(!hasDocker)("log drains api", () => {
 	};
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "drains", label: "drains" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		projectId = (

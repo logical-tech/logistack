@@ -83,7 +83,7 @@ describe.skipIf(!hasDocker)("work imports", () => {
 	};
 
 	beforeAll(async () => {
-		w = await workHarness("import");
+		w = await workHarness();
 		ownerId = (await w.h.call("GET", "/api/me", w.as())).json.userId;
 		replay = startClickUpReplay();
 	}, 90_000);

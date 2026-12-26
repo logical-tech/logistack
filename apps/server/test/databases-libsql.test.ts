@@ -72,7 +72,7 @@ describe.skipIf(!hasImage)("database explorer on libSQL", () => {
 				await Bun.sleep(250);
 			}
 
-		h = await startHarness({ area: "dbx", label: "dbx" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const prj = await h.call("POST", "/api/projects", {

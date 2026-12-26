@@ -36,14 +36,15 @@ jobs:
       - run: bun run typecheck
       - run: bunx biome check .
       # Integration suites start Postgres and Redis containers and several expect an active
-      # single-node Swarm; opt-in suites (WORKER_IT=1, TEST_DATABASE_URL) stay skipped.
+      # single-node Swarm; the two opt-in suites (TPL_IT=1, STKPREV_IT=1) stay skipped.
       - run: docker swarm init
       # Ubuntu 24.04 refuses user namespaces to unconfined programs, which kills rootless BuildKit
       # ("fork/exec /proc/self/exe: permission denied"). A throwaway runner can lift it.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The drain and rolling-update suites use the dev Redis on 127.0.0.1:6380.
       - run: docker compose -f docker-compose.dev.yml up -d --wait redis
-      - run: bun test
+      # Also fails when a suite leaves a container, service, volume, network, config or secret behind.
+      - run: bun run test:leaks
       # site/ is outside the workspaces and reads its content relative to its own folder.
       - name: site tests
         working-directory: site

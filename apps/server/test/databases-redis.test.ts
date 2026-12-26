@@ -139,10 +139,7 @@ describe.skipIf(!hasDocker)("database explorer on Redis", () => {
 	};
 
 	beforeAll(async () => {
-		const [redis, harness] = await Promise.all([
-			startRedis(),
-			startHarness({ area: "dbx", label: "dbx" }),
-		]);
+		const [redis, harness] = await Promise.all([startRedis(), startHarness()]);
 		({ admin, target } = redis);
 		h = harness;
 

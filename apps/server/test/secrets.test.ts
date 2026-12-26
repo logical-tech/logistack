@@ -1,413 +1,622 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { encrypt } from "@logistack/core";
-import { auditLog, envVar, secret, secretVersion } from "@logistack/db";
+import {
+	auditLog,
+	envVar,
+	instanceSettings,
+	secret,
+	secretKey,
+	secretVersion,
+} from "@logistack/db";
 import { loadService } from "@logistack/worker/load";
 import { convertLegacySecrets } from "@logistack/worker/secrets";
-import { and, eq } from "drizzle-orm";
-import {
-	type Harness,
-	hasDocker,
-	owner,
-	setupBody,
-	startHarness,
-} from "./harness.ts";
+import { and, eq, inArray } from "drizzle-orm";
+import { serviceEnvValues } from "../src/secret-refs.ts";
+import { generateEd25519 } from "../src/ssh.ts";
+import { hasDocker, outside, startWorld, type World } from "./harness.ts";
+import { type Route, routesOf } from "./routes.ts";
+import { seedEveryTable } from "./seed.ts";
 
-const imageSpec = {
-	kind: "application",
-	source: { type: "image", image: "nginx:1.27" },
-	build: { type: "image" },
-	ports: [{ target: 80, protocol: "tcp" }],
-	replicas: 1,
-	resources: { memoryMb: 512 },
-	placement: [],
-};
-
-describe.skipIf(!hasDocker)("managed secrets", () => {
-	let h: Harness;
-	let cookie: string;
-	let orgId: string;
-	let folderId: string;
-	let projectId: string;
-	let environmentId: string;
-	let serviceId: string;
-	let otherServiceId: string;
-	let devKey: Record<string, string>;
-	const auth = () => ({ headers: { cookie } });
-	const env = async (id = serviceId) =>
-		(await loadService(h.deps, id, { gitAuth: false }))?.env;
+describe.skipIf(!hasDocker)("credentials", () => {
+	let w: World;
+	let routes: Route[];
+	/** What was handed to the API, by a word that names it. */
+	const given = new Map<string, string>();
+	const canary = (name: string) => {
+		const value = `canary-${name}-7f3a`;
+		given.set(name, value);
+		return value;
+	};
+	const found = (text: string) =>
+		[...given].filter(([, v]) => text.includes(v)).map(([name]) => name);
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "secrets", label: "secrets" });
-		await h.call("POST", "/api/setup", { body: setupBody });
-		cookie = await h.signIn(owner.email, owner.password);
-		orgId = (await h.call("GET", "/api/organization", auth())).json.id;
-		folderId = (
-			await h.call("POST", "/api/folders", {
-				...auth(),
-				body: { name: "Clients" },
-			})
-		).json.id;
-		projectId = (
-			await h.call("POST", "/api/projects", {
-				...auth(),
-				body: { name: "Shop", folderId },
-			})
-		).json.id;
-		environmentId = (
-			await h.call("GET", `/api/projects/${projectId}/environments`, auth())
-		).json[0].id;
-		const svc = async (name: string) =>
-			(
-				await h.call("POST", `/api/environments/${environmentId}/services`, {
-					...auth(),
-					body: { name, spec: imageSpec },
-				})
-			).json.id;
-		serviceId = await svc("Web");
-		otherServiceId = await svc("Api");
-		const key = await h.call("POST", "/api/api-keys", {
-			...auth(),
-			body: {
-				name: "dev",
-				scopes: [
-					{ role: "developer", scope: { kind: "organization", id: orgId } },
-				],
+		outside.set("api.cloudflare.com", () =>
+			Response.json({ success: true, result: { status: "active" } }),
+		);
+		outside.set("cloudflare-dns.com", () => Response.json({ Answer: [] }));
+		w = await startWorld();
+		await w.db.update(instanceSettings).set({ allowPrivateHosts: true });
+		const vault = Bun.serve({
+			port: 0,
+			fetch: () => Response.json({ data: { id: "x", keys: {}, data: {} } }),
+		});
+		const local = `http://127.0.0.1:${vault.port}`;
+		const pem = generateEd25519("ci").privateKey;
+		given.set("ssh-key", pem.split("\n")[3] ?? "");
+
+		const ids = await seedEveryTable(w.db, w.A, "user-admin");
+		// The seeded data key opens nothing; let the server mint a real one.
+		await w.db.delete(secretKey);
+		const add = async (table: string, path: string, body: object) => {
+			const { id } = await w.ok("owner", "POST", path, body);
+			ids.set(table, id);
+			return id as string;
+		};
+		ids.set("project", w.shop.id);
+		ids.set("environment", w.shop.env);
+		const app = w.web;
+		ids.set("service", app);
+		await add("secret", "/secrets", {
+			scope: "project",
+			scopeId: w.shop.id,
+			key: "MANAGED",
+			value: canary("managed"),
+		});
+		await add("env_var", "/env-vars", {
+			scope: "project",
+			scopeId: w.shop.id,
+			key: "PLAIN_SECRET",
+			value: canary("env-var"),
+			isSecret: true,
+			isBuildTime: false,
+		});
+		await w.ok("owner", "PUT", `/services/${app}/env-vars`, {
+			variables: [
+				{
+					key: "TYPED",
+					value: canary("typed"),
+					isSecret: true,
+					isBuildTime: false,
+				},
+			],
+		});
+		await w.ok("owner", "PUT", `/services/${app}/basic-auth`, {
+			users: [{ username: "me", password: canary("basic-auth") }],
+		});
+		await add("stack", `/environments/${w.shop.env}/stacks`, {
+			name: "pasted",
+			composeYaml: `services:\n  app:\n    image: nginx:1.27\n    environment:\n      DB_PASSWORD: ${canary("compose")}\n`,
+		});
+		await add("ssh_key", "/ssh-keys", { name: "deploy", privateKey: pem });
+		await add("dns_provider", "/dns-providers", {
+			kind: "cloudflare",
+			name: "Cloudflare",
+			credentials: { apiToken: canary("dns") },
+			zones: [{ id: "z", name: "example.com" }],
+		});
+		await add("git_provider", "/git-providers", {
+			name: "Forge",
+			provider: {
+				kind: "gitea",
+				baseUrl: "https://git.example.com",
+				token: canary("git"),
 			},
 		});
-		devKey = { authorization: `Bearer ${key.json.key}` };
-	}, 90_000);
-	afterAll(() => h?.close());
-
-	const create = (scope: string, scopeId: string, key: string, value: string) =>
-		h.call("POST", "/api/secrets", {
-			...auth(),
-			body: { scope, scopeId, key, value },
+		await add("registry", "/registries", {
+			kind: "generic",
+			url: "registry.example.com",
+			username: "ci",
+			password: canary("registry"),
 		});
-
-	test("a secret is stored v2, bound to its row, and never listed with a value", async () => {
-		const res = await create(
-			"organization",
-			orgId,
-			"STRIPE_KEY",
-			"sk_live_123",
-		);
-		expect(res.status).toBe(201);
-		expect(res.json).toMatchObject({
-			key: "STRIPE_KEY",
-			version: 1,
-			usedBy: 0,
+		await add("s3_destination", "/s3-destinations", {
+			name: "Backups",
+			endpoint: "https://s3.example.com",
+			bucket: "backups",
+			accessKeyId: "id",
+			secretAccessKey: canary("s3"),
 		});
-		expect(JSON.stringify(res.json)).not.toContain("sk_live_123");
-		const [v] = await h.deps.db
-			.select()
-			.from(secretVersion)
-			.where(eq(secretVersion.secretId, res.json.id));
-		expect(v?.valueEncrypted.startsWith("v2:")).toBe(true);
-		const list = await h.call(
-			"GET",
-			`/api/secrets?scope=organization&scopeId=${orgId}`,
-			auth(),
+		await add("notification_channel", "/notification-channels", {
+			kind: "webhook",
+			name: "Hook",
+			config: { url: "https://hooks.example.com", secret: canary("webhook") },
+		});
+		await add("log_drain", "/log-drains", {
+			name: "Loki",
+			config: {
+				kind: "loki",
+				url: "https://loki.example.com",
+				bearerToken: canary("drain"),
+			},
+			projectIds: [w.shop.id],
+			serviceIds: [],
+		});
+		await add("ai_provider_key", "/ai/provider-keys", {
+			provider: "custom",
+			label: "Local",
+			baseUrl: local,
+			key: canary("ai"),
+		});
+		await add("secret_provider", "/secret-providers", {
+			kind: "vault",
+			name: "vault",
+			config: { url: local, token: canary("vault") },
+		});
+		await w.ok("owner", "PUT", "/instance/mail", {
+			transport: "smtp",
+			host: "smtp.example.com",
+			username: "mailer",
+			password: canary("mail"),
+			from: "LogiStack <ls@example.com>",
+		});
+		await add("api_key", "/api-keys", { name: "ci" });
+		vault.stop(true);
+
+		routes = (await routesOf(w, ids)).filter(
+			(r) =>
+				r.method === "GET" &&
+				!/^\w+ \/(auth|agent|webhooks|storage)\//.test(r.name),
 		);
-		expect(JSON.stringify(list.json)).not.toContain("sk_live_123");
+	}, 60_000);
+	afterAll(() => w?.close());
+
+	test("none is in the database in clear, audit log included", async () => {
+		const tables = await w.db.$client<{ t: string }[]>`
+			select relname t from pg_class where relkind in ('r', 'p') and not relispartition
+			and relnamespace = 'public'::regnamespace`;
+		const leaks: string[] = [];
+		for (const { t } of tables) {
+			const rows = await w.db.$client<{ j: string }[]>`
+				select to_jsonb(x)::text j from ${w.db.$client(t)} x`;
+			leaks.push(...found(rows.map((r) => r.j).join()).map((n) => `${t} ${n}`));
+		}
+		expect(given.size).toBeGreaterThan(14);
+		expect(leaks).toEqual([]);
 	});
 
-	test("a secret is injected only into services that reference it", async () => {
-		const org = await create(
-			"organization",
-			orgId,
-			"SHARED_TOKEN",
-			"tok-org-1",
+	test("no GET shows one to a viewer, and an owner sees only what they could edit in place", async () => {
+		const seen = async (who: "viewer" | "owner") => {
+			const out: string[] = [];
+			for (const r of routes) {
+				const { text } = await w.as(who, "GET", r.path);
+				out.push(...found(text).map((n) => `${r.name} ${n}`));
+			}
+			return out.sort();
+		};
+		expect(await seen("viewer")).toEqual([]);
+		expect(await seen("owner")).toEqual([
+			"GET /env-vars env-var",
+			"GET /registries/:id/credentials registry",
+			"GET /services/:id/env-vars env-var",
+		]);
+	}, 60_000);
+});
+
+describe.skipIf(!hasDocker)("managed secrets", () => {
+	let w: World;
+	beforeAll(async () => {
+		w = await startWorld();
+	}, 60_000);
+	afterAll(() => w?.close());
+
+	const create = (scope: string, scopeId: string, key: string, value: string) =>
+		w.ok("owner", "POST", "/secrets", { scope, scopeId, key, value });
+	const reveal = (id: string, version?: number) =>
+		w.as("owner", "POST", `/secrets/${id}/reveal`, { version });
+	const setVars = (who: "owner" | "developer", id: string, vars: object[]) =>
+		w.as(who, "PUT", `/services/${id}/env-vars`, {
+			variables: vars.map((v) => ({
+				isSecret: true,
+				isBuildTime: false,
+				...v,
+			})),
+		});
+
+	test("a value is read back only through reveal, which leaves a trace without the value", async () => {
+		const s = await create("organization", w.A, "TOKEN", "value-one");
+		expect(JSON.stringify(s)).not.toContain("value-one");
+		const res = await reveal(s.id);
+		expect(res.json).toEqual({ version: 1, value: "value-one" });
+		expect(res.headers.get("cache-control")).toBe("no-store");
+		await w.as("viewer", "POST", `/secrets/${s.id}/reveal`, {});
+		const trail = await w.db
+			.select()
+			.from(auditLog)
+			.where(
+				and(
+					eq(auditLog.action, "secret.reveal"),
+					eq(auditLog.resourceId, s.id),
+				),
+			);
+		expect(trail.map((r) => [r.actorId, r.outcome]).sort()).toEqual([
+			["user-owner", "success"],
+			["user-viewer", "denied"],
+		]);
+		expect(JSON.stringify(trail)).not.toContain("value-one");
+	});
+
+	test("an SSH key is made here, and its private half never leaves", async () => {
+		const made = await w.as("owner", "POST", "/ssh-keys", {
+			name: "deploy key",
+		});
+		expect(made.json.publicKey).toMatch(
+			/^ssh-ed25519 \S+ deploy-key@logistack$/,
 		);
-		const fld = await create(
-			"folder",
-			folderId,
-			"SHARED_TOKEN",
-			"tok-folder-1",
+		expect(made.json.fingerprint).toStartWith("SHA256:");
+		for (const seen of [made, await w.as("owner", "GET", "/ssh-keys")])
+			expect(seen.text).not.toContain("PRIVATE");
+		const pasted = await w.as("owner", "POST", "/ssh-keys", {
+			name: "bad",
+			privateKey: "nope",
+		});
+		expect(pasted.status).toBe(400);
+	});
+
+	test("every change is a version; restoring copies the old value forward; a key rotation keeps them all", async () => {
+		const s = await create("organization", w.A, "ROTATED", "v-one");
+		await w.ok("owner", "PATCH", `/secrets/${s.id}`, {
+			value: "v-two",
+			description: "Second",
+		});
+		const [changed] = await w.db
+			.select()
+			.from(auditLog)
+			.where(eq(auditLog.action, "secret.update"));
+		expect(changed?.diff).toEqual({
+			key: "ROTATED",
+			version: { from: 1, to: 2 },
+			description: "Second",
+		});
+		expect((await w.ok("owner", "GET", `/secrets/${s.id}`)).description).toBe(
+			"Second",
 		);
-		const available = await h.call(
+		await w.ok("owner", "POST", `/secrets/${s.id}/rollback`, { version: 1 });
+		const values = async () =>
+			Promise.all([1, 2, 3].map(async (v) => (await reveal(s.id, v)).json));
+		const expected = [
+			{ version: 1, value: "v-one" },
+			{ version: 2, value: "v-two" },
+			{ version: 3, value: "v-one" },
+		];
+		expect(await values()).toEqual(expected);
+		expect((await reveal(s.id, 4)).status).toBe(404);
+
+		const stored = () =>
+			w.db
+				.select({ value: secretVersion.valueEncrypted })
+				.from(secretVersion)
+				.where(eq(secretVersion.secretId, s.id));
+		const before = JSON.stringify(await stored());
+		await w.ok("owner", "POST", "/organization/secret-keys/rotate");
+		expect(JSON.stringify(await stored())).not.toBe(before);
+		const versions = await w.db.select().from(secretVersion);
+		expect(new Set(versions.map((v) => v.dekVersion)).size).toBe(1);
+		expect(await values()).toEqual(expected);
+		expect((await reveal(s.id)).json.value).toBe("v-one");
+	});
+
+	test("a service references only secrets of its own chain that its editor can read", async () => {
+		const [org, mine, other] = [
+			await create("organization", w.A, "ORG", "o"),
+			await create("project", w.shop.id, "MINE", "m"),
+			await create("project", w.internal.id, "OTHER", "x"),
+		];
+		const foreign = (
+			await w.ok("outsider", "POST", "/secrets", {
+				scope: "organization",
+				scopeId: w.B,
+				key: "FOREIGN",
+				value: "f",
+			})
+		).id;
+		const ref = (secretId: string) => [{ key: "K", secretId }];
+		expect((await setVars("owner", w.web, ref(other.id))).status).toBe(400);
+		expect((await setVars("owner", w.web, ref(foreign))).status).toBe(400);
+		// A developer of the project alone cannot pull the organization's secret into it.
+		await w.setMemberRole("developer", "guest");
+		await w.grant("developer", "developer", "project", w.shop.id);
+		expect((await setVars("developer", w.web, ref(org.id))).status).toBe(400);
+		expect((await setVars("developer", w.web, ref(mine.id))).status).toBe(200);
+		expect((await setVars("owner", w.web, ref(org.id))).status).toBe(200);
+		expect((await w.as("owner", "DELETE", `/secrets/${org.id}`)).status).toBe(
+			409,
+		);
+		await w.setMemberRole("developer", "developer");
+	});
+
+	test("saving a service's variables keeps masked ones, drops missing ones and their secrets", async () => {
+		const id = await w.service("owner", w.shop.env, "Vars");
+		await setVars("owner", id, [
+			{ key: "KEEP", value: "stay" },
+			{ key: "DROP", value: "go" },
+			{ key: "OPEN", value: "text", isSecret: false },
+		]);
+		const own = () =>
+			w.db
+				.select()
+				.from(secret)
+				.where(and(eq(secret.scope, "service"), eq(secret.scopeId, id)));
+		expect((await own()).map((s) => s.key).sort()).toEqual(["DROP", "KEEP"]);
+		const saved = await setVars("owner", id, [
+			{ key: "KEEP" },
+			{ key: "OPEN", value: "new", isSecret: false },
+		]);
+		expect(await serviceEnvValues(w.deps, id, ["KEEP", "OPEN"])).toEqual({
+			KEEP: "stay",
+			OPEN: "new",
+		});
+		expect(
+			saved.json.map((v: { key: string; value: string | null }) => [
+				v.key,
+				v.value,
+			]),
+		).toEqual([
+			["KEEP", null],
+			["OPEN", "new"],
+		]);
+		const [kept] = await own();
+		expect((await own()).map((s) => s.key)).toEqual(["KEEP"]);
+		expect((await reveal(kept?.id ?? "")).json.value).toBe("stay");
+		// The same name in another service, or another name here, is another secret.
+		const twin = await w.service("owner", w.shop.env, "Twin");
+		await setVars("owner", twin, [{ key: "KEEP", value: "twin" }]);
+		await setVars("owner", id, [
+			{ key: "KEEP", value: "stay" },
+			{ key: "MORE", value: "more" },
+		]);
+		const value = async (service: string, key: string) =>
+			(await serviceEnvValues(w.deps, service, [key]))[key];
+		expect([
+			await value(twin, "KEEP"),
+			await value(id, "KEEP"),
+			await value(id, "MORE"),
+		]).toEqual(["twin", "stay", "more"]);
+		// Saving the form unchanged is not a new version.
+		expect((await reveal(kept?.id ?? "")).json.version).toBe(1);
+		// Turning a masked secret into plain text without its value would print it.
+		expect(
+			(await setVars("owner", id, [{ key: "KEEP", isSecret: false }])).status,
+		).toBe(400);
+	});
+
+	test("a writer who may not read secrets cannot unmask one or copy it into a readable environment", async () => {
+		await w.ok("owner", "POST", "/roles", {
+			name: "writer",
+			actions: ["read", "write", "deploy"],
+		});
+		await w.setMemberRole("developer", "writer");
+		const v = await w.ok("owner", "POST", "/env-vars", {
+			scope: "environment",
+			scopeId: w.shop.env,
+			key: "HIDDEN",
+			value: "hidden-text",
+			isSecret: true,
+			isBuildTime: false,
+		});
+		expect(
+			(
+				await w.as("developer", "PATCH", `/env-vars/${v.id}`, {
+					isSecret: false,
+				})
+			).status,
+		).toBe(403);
+		const copy = await w.ok(
+			"developer",
+			"POST",
+			`/environments/${w.shop.env}/duplicate`,
+			{ name: "Copy", kind: "staging" },
+		);
+		expect(copy.warnings.join()).toContain("HIDDEN");
+		expect(
+			await w.db.$count(
+				envVar,
+				and(
+					eq(envVar.key, "HIDDEN"),
+					inArray(envVar.scopeId, [copy.environment.id]),
+				),
+			),
+		).toBe(0);
+		await w.setMemberRole("developer", "developer");
+	});
+
+	test("one shared variable is edited in place, at a scope of the organization", async () => {
+		const shared = (
+			scope: string,
+			scopeId: string,
+			who: "owner" | "outsider",
+		) =>
+			w.as(who, "POST", "/env-vars", {
+				scope,
+				scopeId,
+				key: "REGION",
+				value: "eu",
+				isSecret: false,
+				isBuildTime: false,
+			});
+		expect((await shared("organization", w.A, "outsider")).status).toBe(404);
+		const { id } = (await shared("project", w.internal.id, "owner")).json;
+		const read = async () =>
+			(await serviceEnvValues(w.deps, w.api, ["REGION"])).REGION ??
+			(
+				await w.ok(
+					"owner",
+					"GET",
+					`/env-vars?scope=project&scopeId=${w.internal.id}`,
+				)
+			).find((v: { id: string }) => v.id === id)?.value;
+		await w.ok("owner", "PATCH", `/env-vars/${id}`, { value: "us" });
+		await w.ok("owner", "PATCH", `/env-vars/${id}`, { isBuildTime: true });
+		expect(await read()).toBe("us");
+
+		// A variable that references a managed secret is changed there, not here.
+		const own = await w.service("owner", w.internal.env, "Own");
+		await setVars("owner", own, [{ key: "LINKED", value: "sealed" }]);
+		const [linked] = await w.db
+			.select()
+			.from(envVar)
+			.where(eq(envVar.scopeId, own));
+		for (const body of [{ value: "typed" }, { isSecret: false }])
+			expect(
+				(await w.as("owner", "PATCH", `/env-vars/${linked?.id}`, body)).status,
+			).toBe(400);
+		expect(
+			(
+				await w.as("owner", "PATCH", `/env-vars/${linked?.id}`, {
+					isBuildTime: true,
+				})
+			).status,
+		).toBe(200);
+	});
+
+	test("a deploy gets the secrets its service names, in their current version, and no others", async () => {
+		const near = await create("folder", w.folder, "SHARED", "folder-1");
+		await create("organization", w.A, "SHARED", "org-1");
+		const id = await w.service("owner", w.shop.env, "Reader");
+		const available = await w.ok(
+			"owner",
 			"GET",
-			`/api/secrets/available?serviceId=${serviceId}`,
-			auth(),
-		);
-		const shared = available.json.filter(
-			(s: { key: string }) => s.key === "SHARED_TOKEN",
+			`/secrets/available?serviceId=${id}`,
 		);
 		expect(
-			shared.map((s: { scope: string; shadowed: boolean }) => [
-				s.scope,
-				s.shadowed,
-			]),
+			available
+				.filter((s: { key: string }) => s.key === "SHARED")
+				.map((s: { scope: string; shadowed: boolean }) => [
+					s.scope,
+					s.shadowed,
+				]),
 		).toEqual([
 			["folder", false],
 			["organization", true],
 		]);
-		const put = await h.call("PUT", `/api/services/${serviceId}/env-vars`, {
-			...auth(),
-			body: {
-				variables: [
-					{
-						key: "TOKEN",
-						isSecret: true,
-						isBuildTime: false,
-						secretId: fld.json.id,
-					},
-					{
-						key: "DB_PASSWORD",
-						value: "typed-pass-1",
-						isSecret: true,
-						isBuildTime: false,
-					},
-					{ key: "MODE", value: "prod", isSecret: false, isBuildTime: false },
-				],
-			},
-		});
-		expect(put.status).toBe(200);
-		expect(
-			put.json.every(
-				(v: { key: string; value: string | null }) =>
-					v.key === "MODE" || v.value === null,
-			),
-		).toBe(true);
-		const e = await env();
-		expect(e?.TOKEN?.value).toBe("tok-folder-1");
-		expect(e?.DB_PASSWORD?.value).toBe("typed-pass-1");
-		expect(e?.MODE?.value).toBe("prod");
-		expect(e?.SHARED_TOKEN).toBeUndefined();
-		expect((await env(otherServiceId))?.TOKEN).toBeUndefined();
-		// Typed text became the service's own secret.
-		const own = await h.call(
-			"GET",
-			`/api/secrets?scope=service&scopeId=${serviceId}`,
-			auth(),
-		);
-		expect(own.json.map((s: { key: string }) => s.key)).toEqual([
-			"DB_PASSWORD",
-		]);
-		expect(org.status).toBe(201);
-	});
-
-	test("a reference outside the service's chain is refused", async () => {
-		const elsewhere = await create(
-			"service",
-			otherServiceId,
-			"ONLY_API",
-			"x-api",
-		);
-		const put = await h.call("PUT", `/api/services/${serviceId}/env-vars`, {
-			...auth(),
-			body: {
-				variables: [
-					{
-						key: "X",
-						isSecret: true,
-						isBuildTime: false,
-						secretId: elsewhere.json.id,
-					},
-				],
-			},
-		});
-		expect(put.status).toBe(400);
-	});
-
-	test("a new value is a new version; the next deploy picks it up and rollback restores", async () => {
-		const [row] = await h.deps.db
-			.select()
-			.from(secret)
-			.where(and(eq(secret.scope, "folder"), eq(secret.key, "SHARED_TOKEN")));
-		const id = row?.id as string;
-		const patched = await h.call("PATCH", `/api/secrets/${id}`, {
-			...auth(),
-			body: { value: "tok-folder-2" },
-		});
-		expect(patched.json.version).toBe(2);
-		expect((await env())?.TOKEN?.value).toBe("tok-folder-2");
-		// The previous release's copy on the referencing row follows the new value.
-		const versions = await h.call("GET", `/api/secrets/${id}/versions`, auth());
-		expect(versions.json.map((v: { version: number }) => v.version)).toEqual([
-			2, 1,
-		]);
-		const back = await h.call("POST", `/api/secrets/${id}/rollback`, {
-			...auth(),
-			body: { version: 1 },
-		});
-		expect(back.json.version).toBe(3);
-		expect((await env())?.TOKEN?.value).toBe("tok-folder-1");
-	});
-
-	test("reveal needs read:secrets and is audited", async () => {
-		const [row] = await h.deps.db
-			.select()
-			.from(secret)
-			.where(and(eq(secret.scope, "folder"), eq(secret.key, "SHARED_TOKEN")));
-		const id = row?.id as string;
-		const denied = await h.call("POST", `/api/secrets/${id}/reveal`, {
-			headers: devKey,
-			body: {},
-		});
-		expect(denied.status).toBe(403);
-		const ok = await h.call("POST", `/api/secrets/${id}/reveal`, {
-			...auth(),
-			body: { version: 2 },
-		});
-		expect(ok.json).toEqual({ version: 2, value: "tok-folder-2" });
-		expect(ok.headers.get("cache-control")).toBe("no-store");
-		const audits = await h.deps.db
-			.select()
-			.from(auditLog)
-			.where(
-				and(eq(auditLog.action, "secret.reveal"), eq(auditLog.resourceId, id)),
+		await setVars("owner", id, [{ key: "TOKEN", secretId: near.id }]);
+		const env = async (service = id) => {
+			const loaded = await loadService(w.deps, service, { gitAuth: false });
+			return Object.fromEntries(
+				Object.entries(loaded?.env ?? {}).map(([k, v]) => [k, v.value]),
 			);
-		expect(audits.map((a) => a.outcome).sort()).toEqual(["denied", "success"]);
-		expect(JSON.stringify(audits)).not.toContain("tok-folder");
-		// A developer can still reference what it can read, without seeing values.
-		const list = await h.call("GET", `/api/services/${serviceId}/env-vars`, {
-			headers: devKey,
-		});
-		expect(JSON.stringify(list.json)).not.toContain("tok-folder");
-	});
+		};
+		expect((await env()).TOKEN).toBe("folder-1");
+		expect(await env()).not.toHaveProperty("SHARED");
+		expect(await env(w.api)).not.toHaveProperty("TOKEN");
+		await w.ok("owner", "PATCH", `/secrets/${near.id}`, { value: "folder-2" });
+		expect((await env()).TOKEN).toBe("folder-2");
+		await w.ok("owner", "POST", `/secrets/${near.id}/rollback`, { version: 1 });
+		expect((await env()).TOKEN).toBe("folder-1");
+		const used = await w.as("owner", "DELETE", `/secrets/${near.id}`);
+		expect(used.json.error.details.usages).toMatchObject([
+			{ key: "TOKEN", serviceId: id },
+		]);
 
-	test("a referenced secret cannot be deleted; an unreferenced one can", async () => {
-		const [row] = await h.deps.db
-			.select()
-			.from(secret)
-			.where(and(eq(secret.scope, "folder"), eq(secret.key, "SHARED_TOKEN")));
-		const del = await h.call("DELETE", `/api/secrets/${row?.id}`, auth());
-		expect(del.status).toBe(409);
-		expect(del.json.error.details.usages[0]).toMatchObject({
-			key: "TOKEN",
-			serviceId,
-		});
-		const lone = await create("project", projectId, "UNUSED", "nothing");
-		expect(
-			(await h.call("DELETE", `/api/secrets/${lone.json.id}`, auth())).status,
-		).toBe(204);
-	});
-
-	test("removing a typed secret variable removes the service secret behind it", async () => {
-		await h.call("PUT", `/api/services/${serviceId}/env-vars`, {
-			...auth(),
-			body: {
-				variables: [
-					{ key: "MODE", value: "prod", isSecret: false, isBuildTime: false },
-				],
-			},
-		});
-		const own = await h.call(
-			"GET",
-			`/api/secrets?scope=service&scopeId=${serviceId}`,
-			auth(),
+		await setVars("owner", id, [{ key: "OWN", value: "tmp" }]);
+		expect((await w.as("owner", "DELETE", `/secrets/${near.id}`)).status).toBe(
+			204,
 		);
-		expect(own.json).toEqual([]);
+		await w.ok("owner", "DELETE", `/services/${id}`);
+		expect(await w.db.$count(secret, eq(secret.scopeId, id))).toBe(0);
+		expect(await w.db.$count(envVar, eq(envVar.scopeId, id))).toBe(0);
 	});
 
-	test("rotating the data key keeps every value readable", async () => {
-		const rotated = await h.call(
-			"POST",
-			"/api/organization/secret-keys/rotate",
-			auth(),
-		);
-		expect(rotated.status).toBe(200);
-		expect(rotated.json.version).toBe(2);
-		expect(rotated.json.reencrypted).toBeGreaterThan(0);
-		const rows = await h.deps.db.select().from(secretVersion);
-		expect(rows.every((r) => r.dekVersion === 2)).toBe(true);
-		const [row] = await h.deps.db
-			.select()
-			.from(secret)
-			.where(eq(secret.key, "STRIPE_KEY"));
-		const ok = await h.call("POST", `/api/secrets/${row?.id}/reveal`, {
-			...auth(),
-			body: {},
-		});
-		expect(ok.json.value).toBe("sk_live_123");
-		expect(
-			(
-				await h.call("POST", "/api/organization/secret-keys/rotate", {
-					headers: devKey,
-				})
-			).status,
-		).toBe(403);
-	});
-
-	test("a ciphertext swapped into another row does not decrypt", async () => {
-		const a = await create("project", projectId, "SWAP_A", "value-a");
-		const b = await create("project", projectId, "SWAP_B", "value-b");
-		const [va] = await h.deps.db
+	test("a ciphertext moved to another secret does not open", async () => {
+		const [a, b] = [
+			await create("project", w.shop.id, "SWAP_A", "value-a"),
+			await create("project", w.shop.id, "SWAP_B", "value-b"),
+		];
+		const [from] = await w.db
 			.select()
 			.from(secretVersion)
-			.where(eq(secretVersion.secretId, a.json.id));
-		await h.deps.db
+			.where(eq(secretVersion.secretId, a.id));
+		expect(from?.valueEncrypted).toStartWith("v2:");
+		await w.db
 			.update(secretVersion)
-			.set({ valueEncrypted: va?.valueEncrypted as string })
-			.where(eq(secretVersion.secretId, b.json.id));
-		const res = await h.call("POST", `/api/secrets/${b.json.id}/reveal`, {
-			...auth(),
-			body: {},
-		});
+			.set({ valueEncrypted: from?.valueEncrypted as string })
+			.where(eq(secretVersion.secretId, b.id));
+		const res = await reveal(b.id);
 		expect(res.status).toBe(500);
-		expect(JSON.stringify(res.json)).not.toContain("value-a");
+		expect(res.text).not.toContain("value-a");
 	});
 
-	test("legacy secret variables convert without changing any service's env", async () => {
-		const legacy = async (
-			scope: "project" | "service",
-			scopeId: string,
-			key: string,
-			value: string,
-		) =>
-			h.deps.db.insert(envVar).values({
+	test("secret variables from before managed secrets convert once, and every service keeps its values", async () => {
+		const id = await w.service("owner", w.internal.env, "Old");
+		for (const [scope, scopeId, key, value] of [
+			["project", w.internal.id, "LEGACY", "shared"],
+			["service", id, "LEGACY", "override"],
+			["service", id, "LEGACY_OWN", "own"],
+		] as const)
+			await w.db.insert(envVar).values({
 				scope,
 				scopeId,
 				key,
 				isSecret: true,
-				valueEncrypted: await encrypt(h.deps.masterKey, value),
+				valueEncrypted: await encrypt(w.deps.masterKey, value),
 			});
-		await legacy("project", projectId, "LEGACY_SHARED", "legacy-1");
-		await legacy("service", otherServiceId, "LEGACY_SHARED", "override-api");
-		await legacy("service", otherServiceId, "LEGACY_OWN", "own-api");
-		const before = [await env(), await env(otherServiceId)];
-		expect(await convertLegacySecrets(h.deps)).toBe(3);
-		expect(await convertLegacySecrets(h.deps)).toBe(0);
-		const after = [await env(), await env(otherServiceId)];
-		const values = (e: typeof before) =>
-			e.map((x) =>
-				Object.fromEntries(
-					Object.entries(x ?? {}).map(([k, v]) => [k, v.value]),
-				),
+		const values = async () =>
+			Promise.all(
+				[w.api, id].map(async (service) => {
+					const { env } =
+						(await loadService(w.deps, service, { gitAuth: false })) ?? {};
+					return [env?.LEGACY?.value, env?.LEGACY_OWN?.value];
+				}),
 			);
-		expect(values(after)).toEqual(values(before));
-		expect(after[0]?.LEGACY_SHARED?.value).toBe("legacy-1");
-		expect(after[1]?.LEGACY_SHARED?.value).toBe("override-api");
-		const projectLevel = await h.deps.db
-			.select()
-			.from(envVar)
-			.where(and(eq(envVar.scope, "project"), eq(envVar.scopeId, projectId)));
-		expect(projectLevel).toEqual([]);
+		const before = [
+			["shared", undefined],
+			["override", "own"],
+		];
+		expect(await values()).toEqual(before);
+		expect(await convertLegacySecrets(w.deps)).toBeGreaterThanOrEqual(3);
+		expect(await convertLegacySecrets(w.deps)).toBe(0);
+		expect(await values()).toEqual(before);
+		expect(
+			await w.db.$count(
+				envVar,
+				and(eq(envVar.scopeId, w.internal.id), eq(envVar.key, "LEGACY")),
+			),
+		).toBe(0);
 	});
 
-	test("deleting a service removes its variables and own secrets", async () => {
-		const svc = (
-			await h.call("POST", `/api/environments/${environmentId}/services`, {
-				...auth(),
-				body: { name: "Tmp", spec: imageSpec },
-			})
-		).json.id;
-		await h.call("PUT", `/api/services/${svc}/env-vars`, {
-			...auth(),
-			body: {
-				variables: [
-					{ key: "P", value: "tmp-pass", isSecret: true, isBuildTime: false },
-				],
-			},
-		});
+	test("pointing a secret at an external provider takes an organization admin", async () => {
+		const body = {
+			scope: "project",
+			scopeId: w.shop.id,
+			key: "EXT",
+			reference: "secret://vault/kv/data/app#password",
+		};
+		await w.db
+			.$client`insert into secret_provider (id, organization_id, kind, name, url, config_encrypted)
+			values ('sp', ${w.A}, 'vault', 'vault', 'https://vault.example.com', 'x')`;
+		expect((await w.as("developer", "POST", "/secrets", body)).status).toBe(
+			403,
+		);
+		await w.db
+			.$client`insert into secret_provider (id, organization_id, kind, name, url, config_encrypted)
+			values ('theirs', ${w.B}, 'vault', 'rival', 'https://vault.example.net', 'x')`;
+		for (const reference of [
+			"vault/kv/data/app",
+			"secret://nowhere/kv/data/app#password",
+			"secret://rival/kv/data/app#password",
+			"secret://vault/kv/data/app",
+		])
+			expect([
+				reference,
+				(await w.as("admin", "POST", "/secrets", { ...body, reference }))
+					.status,
+			]).toEqual([reference, 400]);
+		const typed = await create("project", w.shop.id, "TYPED", "t");
 		expect(
-			(await h.call("DELETE", `/api/services/${svc}`, auth())).status,
-		).toBeLessThan(300);
-		expect(
-			await h.deps.db.select().from(secret).where(eq(secret.scopeId, svc)),
-		).toEqual([]);
-		expect(
-			await h.deps.db.select().from(envVar).where(eq(envVar.scopeId, svc)),
-		).toEqual([]);
+			(
+				await w.as("admin", "PATCH", `/secrets/${typed.id}`, {
+					reference: body.reference,
+				})
+			).status,
+		).toBe(400);
+		const { id } = await w.ok("admin", "POST", "/secrets", body);
+		const patch = (reference: string) =>
+			w.as("developer", "PATCH", `/secrets/${id}`, {
+				reference,
+				description: "Shared",
+			});
+		expect((await patch(body.reference)).status).toBe(200);
+		expect((await patch("secret://vault/kv/data/root#password")).status).toBe(
+			403,
+		);
 	});
 });

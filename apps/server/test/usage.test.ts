@@ -52,7 +52,7 @@ describe.skipIf(!hasDocker)("usage", () => {
 	}
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "usage", label: "usage" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		ownerCookie = await h.signIn(owner.email, owner.password);

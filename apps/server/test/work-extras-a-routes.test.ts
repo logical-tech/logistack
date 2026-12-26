@@ -125,7 +125,7 @@ describe.skipIf(!hasDocker)(
 
 		beforeAll(async () => {
 			setPriceCatalog({});
-			h = await startHarness({ area: "work-extras-a", label: "work-extras-a" });
+			h = await startHarness();
 			await h.call("POST", "/api/setup", { body: setupBody });
 			ownerCookie = await h.signIn(owner.email, owner.password);
 			ownerId = (await h.call("GET", "/api/me", asOwner())).json.userId;

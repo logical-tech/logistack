@@ -137,7 +137,7 @@ describe.skipIf(!hasDocker)("database explorer on MySQL and MariaDB", () => {
 					return s;
 				}),
 			),
-			startHarness({ area: "dbx", label: "dbx" }),
+			startHarness(),
 		]);
 		h = harness;
 		await h.call("POST", "/api/setup", { body: setupBody });
