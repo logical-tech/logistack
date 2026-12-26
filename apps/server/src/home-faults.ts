@@ -97,6 +97,11 @@ export async function homeFaults(
 			order by created_at desc nulls last limit 1
 		) d
 		where d.status = 'failed'
+			-- Swarm finished it after the time limit: every running task is this deployment.
+			and not exists (select from service_status st
+				where st.service_id = svc.service_id and st.observed = 'running'
+					and not exists (select from jsonb_array_elements(st.tasks) t
+						where t->>'state' = 'running' and t->>'deployment' is distinct from d.id))
 		union all
 		select case when r.status is distinct from 'failed' then 'backup_missing' when k.kind = 'verify' then 'restore_test' else 'backup' end,
 			b.id, svc.service, project_id, project, service_id, service,

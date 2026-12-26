@@ -12,6 +12,7 @@ import {
 	schedule,
 	scheduleRun,
 	service,
+	serviceStatus,
 } from "@logistack/db";
 import { eq } from "drizzle-orm";
 import type { HomeFault } from "../src/home-faults.ts";
@@ -250,6 +251,29 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 		expect(
 			(await summary()).faults.find((f) => f.kind === "schedule")?.error,
 		).toBe("Exit code 3");
+
+		// The rollout finished after its time limit: the failed version runs everywhere.
+		const [late] = (await summary()).faults.filter(
+			(f) => f.kind === "deployment",
+		);
+		const runs = (...ids: (string | undefined)[]) => {
+			const tasks = ids.map((deployment) => ({
+				state: "running",
+				deployment,
+			})) as unknown as (typeof serviceStatus.$inferInsert)["tasks"];
+			return db
+				.insert(serviceStatus)
+				.values({ serviceId, observed: "running", tasks })
+				.onConflictDoUpdate({
+					target: serviceStatus.serviceId,
+					set: { tasks },
+				});
+		};
+		await runs(late?.id, "dep_before");
+		expect(await faults()).toContain("deployment Web");
+		await runs(late?.id, late?.id);
+		expect(await faults()).not.toContain("deployment Web");
+		await runs("dep_before");
 
 		await db.update(project).set({ archivedAt: new Date() });
 		expect(await faults()).toEqual(["monitor Shop front", "schedule Nightly"]);
