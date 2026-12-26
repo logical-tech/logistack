@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentMessage, type EventEnvelope } from "@logistack/contracts";
-import { createDockerClient } from "@logistack/docker";
+import { buildTar, createDockerClient } from "@logistack/docker";
 import { RedisClient, type Server } from "bun";
 import { Hono } from "hono";
 import { websocket } from "hono/bun";
@@ -97,8 +97,7 @@ async function sweep() {
 		const left = (
 			await docker.containers.list({ name: [PREFIX] }, true)
 		).filter((c) => c.Names.some((n) => n.startsWith(`/${PREFIX}`)));
-		for (const c of left)
-			await docker.containers.remove(c.Id, true).catch(() => {});
+		for (const c of left) Bun.spawnSync(["docker", "rm", "-f", "-v", c.Id]);
 		return left.length === 0;
 	}).catch(() => {});
 }
@@ -353,6 +352,61 @@ describe.skipIf(!hasDocker)("agent against the local daemon", () => {
 			async () =>
 				(await docker.containers.list({ name: [name] }, true)).length === 0,
 		);
+	});
+
+	test("files go in and out of a container through its links, and a refusal says why", async () => {
+		const target = { kind: "task", taskId } as const;
+		const open = (req: Parameters<Agents["archive"]>[1]) =>
+			agents.archive(nodeId, req);
+		const finish = async (h: ReturnType<typeof open>) => {
+			const data: Uint8Array[] = [];
+			for await (const e of h)
+				if (e.type === "result") return { ...e, content: text(data) };
+				else data.push(e.data);
+			throw new Error("no result");
+		};
+		const write = open({ op: "write", target, path: "/tmp" });
+		await write.write(
+			buildTar([
+				{ path: "up/note.txt", data: Buffer.from("hello file") },
+				{ path: "up/sub/deep.txt", data: Buffer.from("x") },
+			]),
+		);
+		await write.end();
+		await finish(write);
+		const link = agents.exec(nodeId, {
+			target,
+			cmd: ["ln", "-s", "up", "/tmp/link"],
+			stdin: false,
+		});
+		for await (const _ of link);
+
+		const listed = await finish(
+			open({ op: "stat", target, path: "/tmp/link" }),
+		);
+		expect(listed.path).toBe("/tmp/up");
+		expect(listed.entries?.map((e) => [e.name, e.type, e.size])).toEqual([
+			["sub", "dir", 0],
+			["note.txt", "file", 10],
+		]);
+		const read = (path: string, limitBytes: number) =>
+			finish(open({ op: "read", target, path, limitBytes }));
+		expect(await read("/tmp/link/note.txt", 100)).toMatchObject({
+			content: "hello file",
+			truncated: false,
+		});
+		expect(await read("/tmp/up/note.txt", 5)).toMatchObject({
+			content: "hello",
+			truncated: true,
+		});
+		await expect(read("/tmp/up", 5)).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		await expect(read("/tmp/none", 5)).rejects.toMatchObject({
+			code: "not_found",
+		});
+		const onto = open({ op: "write", target, path: "/tmp/up/note.txt" });
+		await expect(onto.next()).rejects.toMatchObject({ code: "bad_request" });
 	});
 
 	test("metrics land on ls:metrics with sane values", async () => {
