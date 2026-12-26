@@ -212,6 +212,37 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		];
 		for (const [who, method, path, body] of refused)
 			expect((await w.as(who, method, path, body)).status).toBe(403);
+		// Denied to a viewer, and invalid or impossible from an owner: `Configured` is no database.
+		const database = `/databases/${configured}`;
+		const row = {
+			key: { id: canary("row-key") },
+			values: { a: canary("row") },
+		};
+		const failing: [string, object][] = [
+			[
+				`${database}/tables/public/users/rows`,
+				{ ops: [{ op: "update", ...row }] },
+			],
+			[
+				`${database}/collections/app/users/documents`,
+				{ op: "insert", document: { card: canary("document") } },
+			],
+			[
+				`${database}/keys`,
+				{ db: 0, op: "sadd", key: "k", member: canary("member") },
+			],
+			[
+				`/environments/${w.shop.env}/templates/none`,
+				{ inputs: { login: canary("template-input") } },
+			],
+		];
+		for (const [path, body] of failing) {
+			expect((await w.as("viewer", "POST", path, body)).status).toBe(403);
+			for (const sent of [body, { ...body, op: "nonsense" }])
+				expect(
+					(await w.as("owner", "POST", path, sent)).status,
+				).toBeGreaterThanOrEqual(400);
+		}
 		const tables = await w.db.$client<{ t: string }[]>`
 			select relname t from pg_class where relkind in ('r', 'p') and not relispartition
 			and relnamespace = 'public'::regnamespace`;
@@ -231,6 +262,10 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		// The Agent's operations are named as MCP tools are.
 		expect(redact({ key: "k" }, "ai_provider_key_create")).toEqual({
 			key: "[redacted]",
+		});
+		const call = { ops: [{ op: "delete", key: { id: 1 } }] };
+		expect(redact({ arguments: call }, "database_rows_write")).toEqual({
+			arguments: { ops: [{ op: "delete", key: "[redacted]" }] },
 		});
 	});
 

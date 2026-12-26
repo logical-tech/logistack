@@ -15,11 +15,18 @@ const SECRET_KEY =
 	/password|secret|token|credential|private|authkey|apikey|api_key|accesskey|^headers$|webhookurl|dsn|connectionstring|^uri$|^value$|^config$|^manifest$|^composeyaml$|^originalyaml$/i;
 
 /** Fields that carry a secret in some mutations (`action`, or its MCP name) and are worth recording in others. */
+const SECRET_FIELDS: Record<string, RegExp> = {
+	key: /^ai_provider_key|^instance.sponsor$|^database.rows_write$/,
+	values: /^database.rows_write$/,
+	document: /^database.document_write$/,
+	member: /^database.key_write$/,
+	inputs: /^template.deploy$/,
+};
 const secretField = (action: string, key: string) =>
 	key === "content"
 		? // A config file, except where it is the value of a DNS record.
 			!action.includes("dns_record")
-		: key === "key" && /^ai_provider_key|^instance.sponsor$/.test(action);
+		: SECRET_FIELDS[key]?.test(action);
 
 /** Replaces every value under a secret-looking key with "[redacted]", at any depth. */
 export function redact(value: unknown, action = ""): unknown {

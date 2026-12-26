@@ -333,7 +333,7 @@ export const templates = router()
 				...(community ? { community } : {}),
 				name,
 				// Keys only: values may be credentials whatever their name.
-				inputs: Object.keys(input.inputs),
+				inputNames: Object.keys(input.inputs),
 			});
 
 			const again = await existingInstance(c, environmentId, name);
