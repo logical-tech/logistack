@@ -13,7 +13,6 @@ import {
 	backupPolicy,
 	backupRun,
 	deployment,
-	envVar,
 	mount,
 	s3Destination,
 	service,
@@ -22,6 +21,7 @@ import {
 	dropPolicySchedulers,
 	syncPolicySchedulers,
 } from "@logistack/worker/schedulers";
+import { copyServiceEnv } from "@logistack/worker/secrets";
 import { generateX25519Identity } from "age-encryption";
 import { and, asc, desc, eq, inArray, isNull, like } from "drizzle-orm";
 import type { Context } from "hono";
@@ -736,38 +736,37 @@ export const backups = router()
 						svc.environmentId,
 					),
 				);
-				const created = one(
-					await db
-						.insert(service)
-						.values({
-							environmentId: svc.environmentId,
-							name: target.name,
-							slug: slugify(target.name),
-							kind: svc.kind,
-							spec: svc.spec,
-							createdBy: actor.userId,
-						})
-						.returning(),
-				);
-				targetServiceId = created.id;
-				// Same credentials, so the dump's owners and grants resolve in the copy.
-				const vars = await db
-					.select()
-					.from(envVar)
-					.where(and(eq(envVar.scope, "service"), eq(envVar.scopeId, svc.id)));
-				if (vars.length)
-					await db.insert(envVar).values(
-						vars.map(({ id: _id, createdAt: _c, updatedAt: _u, ...v }) => ({
-							...v,
-							scopeId: created.id,
-						})),
+				const { masterKey, secretsKek } = c.var.deps;
+				const { created, dep } = await db.transaction(async (tx) => {
+					const created = one(
+						await tx
+							.insert(service)
+							.values({
+								environmentId: svc.environmentId,
+								name: target.name,
+								slug: slugify(target.name),
+								kind: svc.kind,
+								spec: svc.spec,
+								createdBy: actor.userId,
+							})
+							.returning(),
 					);
-				const dep = one(
-					await db
-						.insert(deployment)
-						.values({ serviceId: created.id, trigger: "manual" })
-						.returning(),
-				);
+					// Same credentials, so the dump's owners and grants resolve in the copy.
+					await copyServiceEnv(
+						{ db: tx, masterKey, secretsKek },
+						svc.id,
+						created.id,
+						actor.userId,
+					);
+					const dep = one(
+						await tx
+							.insert(deployment)
+							.values({ serviceId: created.id, trigger: "manual" })
+							.returning(),
+					);
+					return { created, dep };
+				});
+				targetServiceId = created.id;
 				await bus.publishEvent(
 					envelope(
 						"deployment.queued",

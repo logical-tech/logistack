@@ -401,7 +401,9 @@ export async function addPostgres(t: TestWorker, version: string) {
 		version: pinnedVersion("postgres", version),
 		...{ credentialsRef: "test", resources: {} },
 	});
-	await t.setEnv(serviceId, "POSTGRES_PASSWORD", "pg-secret");
+	await t.setEnv(serviceId, "POSTGRES_PASSWORD", "pg-secret", {
+		isSecret: true,
+	});
 	const d = await t.deploy(serviceId);
 	if (d.status !== "healthy") throw new Error(`postgres: ${d.error}`);
 	return serviceId;
