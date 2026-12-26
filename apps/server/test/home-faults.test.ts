@@ -166,9 +166,17 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 	});
 
 	test("a backup that was due and never ran shows", async () => {
-		const id = await policy({ updatedAt: at(-3 * DAY) });
+		policyId = await policy({ updatedAt: at(-60 * DAY) });
 		expect(await faults()).toEqual(["backup_missing Web"]);
-		await h.deps.db.delete(backupPolicy).where(eq(backupPolicy.id, id));
+		await run("succeeded", 30 * DAY);
+		const [late] = (await summary()).faults;
+		expect(late?.kind).toBe("backup_missing");
+		expect(
+			Math.round((Date.now() - Date.parse(late?.since ?? "")) / DAY),
+		).toBeWithin(29, 31);
+		await run("running", MINUTE);
+		expect(await faults()).toEqual([]);
+		await h.deps.db.delete(backupPolicy).where(eq(backupPolicy.id, policyId));
 		expect(await faults()).toEqual([]);
 	});
 

@@ -95,8 +95,8 @@ const FAULTS: Record<
 	}),
 	backup_missing: (f) => ({
 		icon: DatabaseBackup,
-		title: `No backup yet: ${place(f)}`,
-		detail: "The first backup was due and never ran",
+		title: `Backup overdue: ${place(f)}`,
+		detail: "It was due and never ran",
 		link: backupsLink(f),
 	}),
 	restore_test: (f) => ({

@@ -7,8 +7,8 @@ import { nextRuns } from "./cron.ts";
 const DAY = 86_400_000;
 /** The first threshold at which the worker announces `certificate.expiring` (apps/worker/src/certs.ts). */
 const CERT_DAYS = 14;
-/** How late a policy's first backup may start before it counts as missing. */
-const FIRST_BACKUP_GRACE = 3_600_000;
+/** How late a scheduled backup may start before it counts as missing. */
+const BACKUP_GRACE = 3_600_000;
 
 const Named = z.object({ id: z.string(), name: z.string() });
 
@@ -98,9 +98,9 @@ export async function homeFaults(
 		) d
 		where d.status = 'failed'
 		union all
-		select case when r.status is null then 'backup_missing' when k.kind = 'verify' then 'restore_test' else 'backup' end,
+		select case when r.status is distinct from 'failed' then 'backup_missing' when k.kind = 'verify' then 'restore_test' else 'backup' end,
 			b.id, svc.service, project_id, project, service_id, service,
-			case when r.status is null then b.updated_at else (
+			case when r.status is distinct from 'failed' then greatest(b.updated_at, r.started_at) else (
 				select min(coalesce(f.finished_at, f.started_at)) from backup_run f
 				where f.policy_id = b.id and f.kind = k.kind and f.status = 'failed'
 					and f.started_at > coalesce((
@@ -113,15 +113,16 @@ export async function homeFaults(
 		join backup_policy b using (service_id)
 		cross join (values ('backup'::backup_run_kind), ('verify')) k(kind)
 		left join lateral (
-			select status, error from backup_run
+			select status, error, started_at from backup_run
 			where policy_id = b.id and kind = k.kind and status in ('succeeded', 'failed')
 			order by started_at desc nulls last limit 1
 		) r on true
 		where b.enabled
 			and (k.kind = 'backup' or b.verify_cron is not null)
-			and (r.status = 'failed' or (r.status is null and k.kind = 'backup' and not exists (
+			and (r.status = 'failed' or (k.kind = 'backup' and not exists (
 				select from backup_run
-				where policy_id = b.id and kind = 'backup' and started_at > now() - interval '1 day')))
+				where policy_id = b.id and kind = 'backup' and status = 'running'
+					and started_at > now() - interval '1 day')))
 		union all
 		select 'schedule', s.id, s.name, p.id, p.name, null, null,
 			coalesce(r.finished_at, r.started_at),
@@ -160,7 +161,7 @@ export async function homeFaults(
 			1,
 			new Date(r.since),
 		);
-		return due && Date.parse(due) + FIRST_BACKUP_GRACE < now.getTime()
+		return due && Date.parse(due) + BACKUP_GRACE < now.getTime()
 			? [fault({ ...r, since: due })]
 			: [];
 	});
