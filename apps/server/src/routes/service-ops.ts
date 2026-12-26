@@ -43,6 +43,7 @@ import { and, desc, eq, inArray, isNotNull, ne, or } from "drizzle-orm";
 import type { Context } from "hono";
 import { type Actor, requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { deploymentColumns } from "../columns.ts";
 import type { Env } from "../env.ts";
 import { Failure, notFound, one, rejectReservedEnvKeys } from "../errors.ts";
 import { envelope } from "../events.ts";
@@ -201,7 +202,10 @@ export async function queueDeployment(
 	const actor = requireActor(c);
 	await refuseArchived(c);
 	const row = one(
-		await c.var.deps.db.insert(deployment).values(values).returning(),
+		await c.var.deps.db
+			.insert(deployment)
+			.values(values)
+			.returning(deploymentColumns),
 	);
 	c.set("auditResourceId", row.id);
 	await c.var.deps.bus.publishEvent(
@@ -282,7 +286,7 @@ export const serviceOps = router()
 			const [tasks, [current], [latest]] = await Promise.all([
 				serviceTasks(c, id),
 				db
-					.select()
+					.select(deploymentColumns)
 					.from(deployment)
 					.where(
 						and(eq(deployment.serviceId, id), eq(deployment.status, "healthy")),
@@ -291,7 +295,7 @@ export const serviceOps = router()
 					.limit(1),
 				// A skipped trigger never ran: the latest deployment is the latest that did or will.
 				db
-					.select()
+					.select(deploymentColumns)
 					.from(deployment)
 					.where(
 						and(eq(deployment.serviceId, id), ne(deployment.status, "skipped")),
@@ -581,7 +585,7 @@ export const serviceOps = router()
 				.where(
 					and(eq(deployment.id, id), eq(deployment.status, current.status)),
 				)
-				.returning();
+				.returning(deploymentColumns);
 			if (!row)
 				throw new Failure(
 					"conflict",

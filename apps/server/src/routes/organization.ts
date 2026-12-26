@@ -19,6 +19,7 @@ import {
 import { and, count, desc, eq, ne, sql } from "drizzle-orm";
 import { currentActor, requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { deploymentColumns } from "../columns.ts";
 import {
 	body,
 	Deployment,
@@ -360,7 +361,7 @@ export const organizationRoutes = router()
 					.groupBy(observed),
 				db
 					.select({
-						deployment,
+						deployment: deploymentColumns,
 						service: { id: service.id, name: service.name },
 						environment: { id: environment.id, name: environment.name },
 						project: { id: project.id, name: project.name },
