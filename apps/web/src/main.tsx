@@ -8,6 +8,7 @@ import {
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { LoadError } from "@/components/load-error";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError } from "./lib/api";
@@ -49,6 +50,7 @@ const router = createRouter({
 	defaultPreload: "intent",
 	defaultPreloadStaleTime: 0,
 	scrollRestoration: true,
+	defaultErrorComponent: LoadError,
 });
 
 declare module "@tanstack/react-router" {
