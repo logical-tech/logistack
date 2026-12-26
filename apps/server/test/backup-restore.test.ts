@@ -424,6 +424,54 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		).toBe(404);
 	});
 
+	const saved = [
+		[
+			"/schedules",
+			{
+				...{ name: "Report", cron: "0 4 * * *", script: "true" },
+				...{ timezone: "Europe/Rome", timeoutS: 60, concurrency: "allow" },
+				...{ notifyOnFailure: false, enabled: false },
+				target: { kind: "ephemeral", image: "debian:12" },
+			},
+		],
+		["/service-accounts", { name: "Robot", role: "admin" }],
+		[
+			"/status-pages",
+			{
+				...{ title: "Status", slug: "acme-status", description: "All of it" },
+				...{ historyDays: 30, published: false },
+				theme: { accent: "#112233", appearance: "dark" },
+			},
+		],
+	] as const;
+	test.each(saved)(
+		"editing one field of %s leaves the others",
+		async (path, body) => {
+			const { id } = await w.ok("owner", "POST", path, { ...body });
+			const read = async () =>
+				(await w.ok("owner", "GET", path)).find(
+					(r: { id: string }) => r.id === id,
+				);
+			expect(await read()).toMatchObject(body);
+			const edit = { ["name" in body ? "name" : "title"]: "Renamed" };
+			await w.ok("owner", "PATCH", `${path}/${id}`, edit);
+			expect(await read()).toMatchObject({ ...body, ...edit });
+		},
+	);
+
+	test("changing one setting of a Work view leaves the others", async () => {
+		const config = { groupBy: "assignee", showClosed: true };
+		const project = await w.project("owner", "Viewed");
+		const views = `/work/projects/${project.id}/views`;
+		const { id } = await w.ok("owner", "POST", views, {
+			...{ name: "Mine", kind: "table", config },
+		});
+		const edited = await w.ok("owner", "PATCH", `/work/views/${id}`, {
+			config: { showSubtasks: "flat" },
+		});
+		expect(edited.config).toMatchObject({ ...config, showSubtasks: "flat" });
+	});
+
 	test("what is saved with a cron runs by it, in its time zone, until it is switched off or deleted", async () => {
 		const { backup, schedule: schedules } = runQueues(w.config.REDIS_URL);
 		const p = await policy({
