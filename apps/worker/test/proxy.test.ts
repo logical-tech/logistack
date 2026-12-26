@@ -18,7 +18,7 @@ import { planAcmeImport, storeInCaddy } from "../src/acme-import.ts";
 import { checkCertificates, readCaddyCerts } from "../src/certs.ts";
 import { svcName } from "../src/load.ts";
 import { localRegistryName } from "../src/local-registry.ts";
-import { syncProxy } from "../src/proxy.ts";
+import { syncProxy, watchCaddy } from "../src/proxy.ts";
 import {
 	BUSYBOX,
 	docker,
@@ -39,6 +39,7 @@ describe.skipIf(!hasDocker)("proxy", () => {
 	let ports: { admin: number; https: number };
 	let pushed: CaddyConfig | undefined;
 	let sabotage = false;
+	const task = { ID: "caddy-1", state: "running", up: true };
 	let admin: ReturnType<typeof Bun.serve>;
 	const events: string[] = [];
 
@@ -73,7 +74,8 @@ describe.skipIf(!hasDocker)("proxy", () => {
 		t.ctx.docker.tasks.list = async () =>
 			[
 				{
-					Status: { State: "running" },
+					ID: task.ID,
+					Status: { State: task.state },
 					NetworksAttachments: [
 						{
 							Network: { Spec: { Name: t.ctx.cfg.LS_CONTROL_NETWORK } },
@@ -85,6 +87,7 @@ describe.skipIf(!hasDocker)("proxy", () => {
 		admin = Bun.serve({
 			...{ hostname: "127.0.0.1", port: 2019 },
 			async fetch(req) {
+				if (!task.up) return new Response("booting", { status: 503 });
 				const path = new URL(req.url).pathname;
 				const to = `http://127.0.0.1:${ports.admin}${path}`;
 				if (path !== "/load") return fetch(to);
@@ -243,6 +246,28 @@ describe.skipIf(!hasDocker)("proxy", () => {
 		expect(mine()[1]).toBe("domain.active app.example.test");
 		expect(await statusOf(added)).toMatchObject({ status: "active" });
 		await serves("new.example.test");
+	});
+
+	test("a new Caddy gets its routes once it answers, before Swarm calls it running", async () => {
+		const asked = () => t.ctx.queues.proxy.getJobCounts("waiting");
+		const stop = new AbortController();
+		const watching = watchCaddy(t.ctx, stop.signal);
+		await until("the first Caddy", async () => (await asked()).waiting === 1);
+		Object.assign(task, { ID: "caddy-2", state: "starting", up: false });
+		events.length = 0;
+		// Not up yet: nothing to push to, and no domain is called broken for it.
+		expect(await syncProxy(t.ctx)).toEqual({ instances: 0, failures: [] });
+		await Bun.sleep(1_500);
+		expect((await asked()).waiting).toBe(1);
+		task.up = true;
+		await until("the new Caddy", async () => (await asked()).waiting === 2);
+		expect(await syncProxy(t.ctx)).toEqual({ instances: 1, failures: [] });
+		expect(events).toEqual([]);
+		await Bun.sleep(1_500);
+		expect((await asked()).waiting).toBe(2);
+		stop.abort();
+		await watching;
+		task.state = "running";
 	});
 
 	test("a stopped service's domain is taken off the proxy", async () => {
