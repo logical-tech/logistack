@@ -348,7 +348,7 @@ function AttentionPanel({
 									<span className="block text-sm leading-5 font-medium">
 										{a.title}
 									</span>
-									<span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+									<span className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
 										{a.detail}
 									</span>
 								</span>
