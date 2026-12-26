@@ -241,6 +241,66 @@ async function setDesired(
 	return row;
 }
 
+/** The variables of every scope that apply to the service of this request, or only those named `keys`. */
+export async function effectiveVars(c: Context<Env>, keys?: string[]) {
+	const actor = requireActor(c);
+	const resource = c.get("resource") as Resource;
+	const chain: Record<z.infer<typeof EnvVarScope>, [string, Resource]> = {
+		organization: [
+			resource.organizationId,
+			{ type: "organization", organizationId: resource.organizationId },
+		],
+		project: [
+			resource.projectId ?? "",
+			{
+				...resource,
+				type: "project",
+				environmentId: undefined,
+				serviceId: undefined,
+			},
+		],
+		environment: [
+			resource.environmentId ?? "",
+			{ ...resource, type: "environment", serviceId: undefined },
+		],
+		service: [resource.serviceId ?? "", resource],
+	};
+	const rows = await c.var.deps.db
+		.select()
+		.from(envVar)
+		.where(
+			and(
+				or(
+					...envVarScopes.map((s) =>
+						and(eq(envVar.scope, s), eq(envVar.scopeId, chain[s][0])),
+					),
+				),
+				keys && inArray(envVar.key, keys),
+			),
+		);
+	const rank = (s: z.infer<typeof EnvVarScope>) => envVarScopes.indexOf(s);
+	rows.sort(
+		(a, b) => a.key.localeCompare(b.key) || rank(a.scope) - rank(b.scope),
+	);
+	return Promise.all(
+		rows.map(async ({ valueEncrypted, ...r }) => {
+			// Managed secret values come only from `POST /secrets/{id}/reveal`, which is audited.
+			const reveal =
+				!r.secretId &&
+				(!r.isSecret || actorCan(actor, "read:secrets", chain[r.scope][1]));
+			return {
+				...r,
+				value: reveal
+					? await decrypt(c.var.deps.masterKey, valueEncrypted)
+					: null,
+				overridden: rows.some(
+					(o) => o.key === r.key && rank(o.scope) > rank(r.scope),
+				),
+			};
+		}),
+	);
+}
+
 // The literal path type is what the typed web client is built from.
 const deployRoute = <P extends string>(
 	path: P,
@@ -621,60 +681,7 @@ export const serviceOps = router()
 			responses: { 200: json(z.array(EffectiveVar), "Variables"), ...errors },
 		}),
 		async (c) => {
-			const actor = requireActor(c);
-			const resource = c.get("resource") as Resource;
-			const chain: Record<z.infer<typeof EnvVarScope>, [string, Resource]> = {
-				organization: [
-					resource.organizationId,
-					{ type: "organization", organizationId: resource.organizationId },
-				],
-				project: [
-					resource.projectId ?? "",
-					{
-						...resource,
-						type: "project",
-						environmentId: undefined,
-						serviceId: undefined,
-					},
-				],
-				environment: [
-					resource.environmentId ?? "",
-					{ ...resource, type: "environment", serviceId: undefined },
-				],
-				service: [resource.serviceId ?? "", resource],
-			};
-			const rows = await c.var.deps.db
-				.select()
-				.from(envVar)
-				.where(
-					or(
-						...envVarScopes.map((s) =>
-							and(eq(envVar.scope, s), eq(envVar.scopeId, chain[s][0])),
-						),
-					),
-				);
-			const rank = (s: z.infer<typeof EnvVarScope>) => envVarScopes.indexOf(s);
-			rows.sort(
-				(a, b) => a.key.localeCompare(b.key) || rank(a.scope) - rank(b.scope),
-			);
-			const out = await Promise.all(
-				rows.map(async ({ valueEncrypted, ...r }) => {
-					// Managed secret values come only from `POST /secrets/{id}/reveal`, which is audited.
-					const reveal =
-						!r.secretId &&
-						(!r.isSecret || actorCan(actor, "read:secrets", chain[r.scope][1]));
-					return {
-						...r,
-						value: reveal
-							? await decrypt(c.var.deps.masterKey, valueEncrypted)
-							: null,
-						overridden: rows.some(
-							(o) => o.key === r.key && rank(o.scope) > rank(r.scope),
-						),
-					};
-				}),
-			);
-			return c.json(out, 200);
+			return c.json(await effectiveVars(c), 200);
 		},
 	)
 	.openapi(
