@@ -66,7 +66,6 @@ jobs:
   # Decides whether this push touches what the smoke test exercises: the installer, the images,
   # the agent, migrations, Caddy and the in-app update.
   changes:
-    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
