@@ -27,6 +27,7 @@ import {
 } from "@logistack/db";
 import { and, asc, eq, inArray, not } from "drizzle-orm";
 import {
+	crashOf,
 	desiredInput,
 	inspectService,
 	type RolloutResult,
@@ -396,8 +397,21 @@ async function runDeployment(
 			signal,
 			deploymentId: d.id,
 		});
-		line(result.ok ? "==> healthy" : `==> failed: ${result.error}`);
-		return result;
+		if (result.ok) {
+			line("==> healthy");
+			return result;
+		}
+		const crash = await crashOf(ctx, name, d.id);
+		// "rolled back: rollback completed" says nothing: keep what happened, replace the why.
+		const error = crash
+			? `${result.error.split(": ")[0]}: ${crash.reason}`
+			: result.error;
+		if (crash?.output.length) {
+			line("==> last output of the container that failed:");
+			for (const l of crash.output) line(l);
+		}
+		line(`==> failed: ${error}`);
+		return { ...result, error };
 	};
 
 	const steps: Steps = {
