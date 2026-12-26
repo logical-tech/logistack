@@ -45,9 +45,13 @@ export function managedFilters(narrow: Partial<ManagedRef> = {}): Filters {
 	return { label };
 }
 
-/** Value for the `X-Registry-Auth` header: base64url of the auth JSON. */
-export function registryAuthHeader(auth: RegistryAuth): string {
-	return Buffer.from(JSON.stringify(auth)).toString("base64url");
+/**
+ * Value for the `X-Registry-Auth` header: base64url of the auth JSON. Padded, or Docker 28 drops
+ * the credentials without a word. Its push wants the header even without credentials.
+ */
+export function registryAuthHeader(auth?: RegistryAuth): string {
+	const json = Buffer.from(JSON.stringify(auth ?? {}));
+	return json.toString("base64").replaceAll("+", "-").replaceAll("/", "_");
 }
 
 /** Registry host of an image reference, Docker's way: a first segment with `.` or `:` (or `localhost`) is a host. */

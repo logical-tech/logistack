@@ -621,7 +621,7 @@ export function pushImage(
 		`/images/${encodeURIComponent(name)}/push?tag=${encodeURIComponent(tag)}`,
 		{
 			method: "POST",
-			headers: auth ? { "x-registry-auth": registryAuthHeader(auth) } : {},
+			headers: { "x-registry-auth": registryAuthHeader(auth) },
 			signal,
 		},
 		logLine,
