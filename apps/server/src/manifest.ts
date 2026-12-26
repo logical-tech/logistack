@@ -7,6 +7,7 @@ import {
 	backupKey,
 	domainKey,
 	type EnvironmentManifest,
+	type Manifest,
 	type ManifestBackup,
 	type ManifestChange,
 	type ManifestDomain,
@@ -417,6 +418,17 @@ export function duplicateOf(
 	};
 }
 
+/** An export for someone who may not read secrets: config files often hold credentials. */
+export function withoutFileContents<T extends Manifest>(manifest: T): T {
+	const copy = structuredClone(manifest);
+	for (const e of copy.kind === "project"
+		? copy.environments
+		: [copy.environment])
+		for (const s of e.services)
+			for (const m of s.mounts) if (m.kind === "config") delete m.content;
+	return copy;
+}
+
 /** Every org resource a manifest names exists, or a 400 lists those that do not. */
 function checkRefs(refs: Refs, envs: readonly ManifestEnvironment[]) {
 	const problems = new Set<string>();
@@ -478,6 +490,18 @@ async function planFor(
 		if (!have) throw new Failure("not_found", "environment not found");
 		checkRefs(snap.refs, [target.manifest.environment]);
 		plan = planEnvironment(have, target.manifest.environment, prune);
+	}
+	for (const s of plan.steps) {
+		if (s.op !== "create" || s.resource !== "service") continue;
+		const { slug, mounts, stack } = s.want as ManifestService;
+		const empty = mounts.find(
+			(m) => m.kind === "config" && m.content === undefined,
+		);
+		if (empty && !stack)
+			throw new Failure(
+				"bad_request",
+				`new service ${slug}: ${empty.target} has no content; export the manifest with permission to read secrets, or add it by hand`,
+			);
 	}
 	return { plan, snap };
 }

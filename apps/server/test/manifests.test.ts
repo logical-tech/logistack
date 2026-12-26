@@ -10,7 +10,13 @@ import {
 import { eq, inArray } from "drizzle-orm";
 import { serviceEnvValues } from "../src/secret-refs.ts";
 import { github } from "./github.ts";
-import { hasDocker, imageSpec, startWorld, type World } from "./harness.ts";
+import {
+	hasDocker,
+	imageSpec,
+	startWorld,
+	type Who,
+	type World,
+} from "./harness.ts";
 
 describe.skipIf(!hasDocker)("manifests", () => {
 	let w: World;
@@ -189,6 +195,45 @@ describe.skipIf(!hasDocker)("manifests", () => {
 			file: "two",
 			env: { MODE: "b" },
 		});
+	});
+
+	test("an export for someone who may not read secrets leaves files empty, and applying it keeps them", async () => {
+		const p = await w.project("owner", "Files");
+		const web = await w.service("owner", p.env, "web", imageSpec, {
+			mounts: [{ kind: "config", target: "/etc/app.conf", content: "one" }],
+		});
+		const file = async (who: Who, path: string) =>
+			(await w.ok(who, "GET", path)).environments[0].services[0].mounts[0];
+		const project = `/projects/${p.id}/manifest`;
+		expect(await file("owner", project)).toMatchObject({ content: "one" });
+		expect(await file("viewer", project)).toEqual({
+			...{ kind: "config", target: "/etc/app.conf" },
+		});
+		for (const format of ["json", "yaml"])
+			expect(
+				(
+					await w.as(
+						"viewer",
+						"GET",
+						`/environments/${p.env}/manifest?format=${format}`,
+					)
+				).text,
+			).not.toContain("one");
+
+		const manifest = await w.ok("viewer", "GET", project);
+		const apply = (id: string) =>
+			w.as("owner", "POST", `/projects/${id}/apply`, { manifest, prune: true });
+		expect((await apply(p.id)).json).toMatchObject({
+			...{ changes: [], warnings: [] },
+		});
+		const files = await w.ok("owner", "GET", `/services/${web}/files`);
+		expect(files.files[0].content).toBe("one");
+		// A new service cannot start from a file nobody filled in.
+		const fresh = await w.project("owner", "Elsewhere");
+		const refused = await apply(fresh.id);
+		expect(refused.status).toBe(400);
+		expect(refused.text).toContain("/etc/app.conf");
+		expect(await slugs(fresh.env)).toEqual([]);
 	});
 
 	test("backups carry over by the destination's name, and a name nobody knows stops the plan", async () => {

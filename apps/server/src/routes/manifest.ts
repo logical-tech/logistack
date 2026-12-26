@@ -18,6 +18,7 @@ import {
 	duplicateOf,
 	environmentManifest,
 	snapshot,
+	withoutFileContents,
 } from "../manifest.ts";
 import {
 	body,
@@ -91,6 +92,9 @@ function send(
 	format: "json" | "yaml",
 	name: string,
 ) {
+	const resource = c.get("resource");
+	if (!resource || !actorCan(requireActor(c), "read:secrets", resource))
+		manifest = withoutFileContents(manifest);
 	c.header(
 		"content-disposition",
 		`attachment; filename="${name}.logistack.${format}"`,
@@ -181,7 +185,7 @@ export const manifests = router()
 			security,
 			summary: "Export a project as a manifest",
 			description:
-				"Its environments, variables, git stacks, services, mounts, domains and backup policies. Secret values are never included; git providers, S3 destinations, DNS providers and certificates are referenced by name.",
+				"Its environments, variables, git stacks, services, mounts, domains and backup policies. Secret values are never included, and the contents of config files only with `read:secrets`; git providers, S3 destinations, DNS providers and certificates are referenced by name.",
 			middleware: [requirePermission("read", byParam("project"))],
 			request: { params: IdParam, query: Format },
 			responses: exported,
@@ -210,7 +214,7 @@ export const manifests = router()
 			security,
 			summary: "Export one environment as a manifest",
 			description:
-				"Like the project export, for one environment. Secret values are never included.",
+				"Like the project export, for one environment. Secret values are never included, and the contents of config files only with `read:secrets`.",
 			middleware: [requirePermission("read", byParam("environment"))],
 			request: { params: IdParam, query: Format },
 			responses: exported,
