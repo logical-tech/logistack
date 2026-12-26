@@ -28,8 +28,9 @@ export const VERIFY_ENV: Record<DatabaseEngine, string[]> = {
 };
 
 /**
- * Exits 0 once the server accepts TCP connections. The images' init phase runs a temporary
- * server on the socket only, so a TCP probe never catches it mid-init.
+ * Exits 0 once the server accepts TCP connections. The images' init phase runs a temporary server
+ * first: on the socket only for the SQL engines, but on TCP for Mongo, whose entrypoint hands PID 1
+ * to mongod when the init is over.
  */
 export function readyScript(engine: DatabaseEngine, timeoutSec = 120): string {
 	const probe: Record<DatabaseEngine, string> = {
@@ -37,7 +38,7 @@ export function readyScript(engine: DatabaseEngine, timeoutSec = 120): string {
 		mysql: "mysqladmin ping -h 127.0.0.1 -uroot --silent",
 		mariadb: "mariadb-admin ping -h 127.0.0.1 -uroot --silent",
 		mongo:
-			"mongosh --quiet --host 127.0.0.1 --eval 'db.adminCommand({ping:1}).ok' >/dev/null",
+			"[ \"$(cat /proc/1/comm)\" = mongod ] && mongosh --quiet --host 127.0.0.1 --eval 'db.adminCommand({ping:1}).ok' >/dev/null",
 		redis: "redis-cli -h 127.0.0.1 ping | grep -q PONG",
 		libsql: `bash -c '${LIBSQL_HEALTH}'`,
 	};

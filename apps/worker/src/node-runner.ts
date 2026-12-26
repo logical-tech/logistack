@@ -89,7 +89,7 @@ export class ExecFailed extends Error {
 		readonly code: number | null,
 		readonly stderr: string,
 	) {
-		super(`exit ${code}: ${tail(stderr, 600)}`);
+		super(`exit ${code}: ${tail(stderr, 600) || "no output on stderr"}`);
 	}
 }
 

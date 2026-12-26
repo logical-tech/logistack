@@ -17,6 +17,7 @@ import {
 import { sha256Hex, signV4 } from "@logistack/providers";
 import { generateIdentity } from "age-encryption";
 import { eq, sql as sqlRaw } from "drizzle-orm";
+import { readyScript } from "../src/backup-scripts.ts";
 import { processBackupJob } from "../src/backups.ts";
 import { openDestination } from "../src/open-destination.ts";
 import {
@@ -379,6 +380,24 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		},
 		90_000,
 	);
+
+	test.concurrent("a restore waits until a new MongoDB has finished its first start", async () => {
+		const name = `${t.prefix}first-start`;
+		docker(
+			...["run", "-d", "--name", name, "--label", `logistack.test=${t.tag}`],
+			...["-e", "MONGO_INITDB_ROOT_USERNAME=root"],
+			...["-e", "MONGO_INITDB_ROOT_PASSWORD=root-secret"],
+			...[`mongo:${engines.mongo.version}`, "sh", "-c"],
+			// Holds the temporary server of the init, which answers on TCP, long enough to be seen.
+			"echo sleep 8 > /docker-entrypoint-initdb.d/slow.sh; exec docker-entrypoint.sh mongod",
+		);
+		const ready = Bun.spawn(
+			["docker", "exec", name, "sh", "-c", readyScript("mongo")],
+			{ stdout: "ignore", stderr: "pipe" },
+		);
+		expect(await new Response(ready.stderr).text()).toBe("");
+		expect(docker("exec", name, "cat", "/proc/1/comm")).toBe("mongod");
+	}, 60_000);
 
 	test.concurrent("a verify restore proves the dump elsewhere and leaves nothing; a damaged one fails", async () => {
 		const orders = await database();

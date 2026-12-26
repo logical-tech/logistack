@@ -351,7 +351,7 @@ export async function script(
 	const r = await job.result;
 	if (r.exitCode !== 0)
 		throw new Error(
-			`exit ${r.exitCode}: ${tail(err.trim() || out.trim(), 600)}`,
+			`exit ${r.exitCode}: ${tail(err.trim() || out.trim(), 600) || "no output"}`,
 		);
 	return out;
 }
