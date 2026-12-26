@@ -22,7 +22,7 @@ import {
 	type Task,
 	type UpdateState,
 } from "@logistack/docker";
-import { and, desc, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import {
 	desiredSpec,
 	ensureEnvNetwork,
@@ -33,7 +33,7 @@ import {
 import { pausedServices } from "./backups.ts";
 import { log, withLock } from "./bus.ts";
 import { type Ctx, scope } from "./ctx.ts";
-import { terminal } from "./deploy.ts";
+import { deployingServices } from "./deploy.ts";
 import { loadService, svcName } from "./load.ts";
 import { enqueueDeploy } from "./queues.ts";
 
@@ -200,14 +200,16 @@ async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
 	let svc = await inspectService(ctx, name);
 	// A deployment in flight owns the service; only observe it.
 	if (!busy && r.deployed) {
-		// Loaded only to repair something: it reads and decrypts everything the service uses.
-		const registryAuth = async () =>
-			(
-				await loadService(ctx, row.id, {
-					gitAuth: false,
-					external: "placeholder",
-				})
-			)?.registry?.auth;
+		// Only to repair something: loading reads and decrypts everything the service uses.
+		const repairAuth = async () => {
+			// Swarm refuses an update that names a missing network.
+			await ensureEnvNetwork(ctx, organizationId, row.environmentId);
+			const sc = await loadService(ctx, row.id, {
+				gitAuth: false,
+				external: "placeholder",
+			});
+			return sc?.registry?.auth;
+		};
 		if (!svc) {
 			const [last] = await ctx.db
 				.select()
@@ -231,7 +233,6 @@ async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
 				svc = await inspectService(ctx, name);
 			}
 		} else {
-			await ensureEnvNetwork(ctx, organizationId, row.environmentId);
 			const kind = row.spec.kind === "database" ? "db" : "service";
 			const labels = {
 				...managedLabels({ resource: row.id, kind, org: organizationId }),
@@ -248,7 +249,7 @@ async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
 				!!mode && "Replicated" in mode && mode.Replicated.Replicas !== replicas;
 			if (labelDrift || replicaDrift) {
 				// Patch onto the live spec: drift repair must never start a rollout of its own.
-				await upsertService(ctx, await registryAuth(), svc.Spec, (current) => ({
+				await upsertService(ctx, await repairAuth(), svc.Spec, (current) => ({
 					...current.Spec,
 					Labels: { ...current.Spec.Labels, ...labels },
 					Mode: { Replicated: { Replicas: replicas } },
@@ -268,7 +269,7 @@ async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
 				nets.map((n) => n.Target),
 			);
 			if (svc && moves.size) {
-				await upsertService(ctx, await registryAuth(), svc.Spec, (current) => ({
+				await upsertService(ctx, await repairAuth(), svc.Spec, (current) => ({
 					...current.Spec,
 					TaskTemplate: {
 						...current.Spec.TaskTemplate,
@@ -289,6 +290,26 @@ async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
 	await writeStatus(ctx, r, svc);
 }
 
+/**
+ * Recreates missing environment networks. Runs after the services, so it also catches one removed
+ * during the pass, and reads the environments again: one deleted meanwhile must not get it back.
+ */
+async function repairNetworks(ctx: Ctx, environmentIds: string[]) {
+	if (!environmentIds.length) return;
+	const live = await ctx.db
+		.select({ id: environment.id, organizationId: project.organizationId })
+		.from(environment)
+		.innerJoin(project, eq(project.id, environment.projectId))
+		.where(inArray(environment.id, environmentIds));
+	for (const e of live)
+		await ensureEnvNetwork(ctx, e.organizationId, e.id).catch((err) =>
+			log("error", "environment network check failed", {
+				environmentId: e.id,
+				error: err instanceof Error ? err.message : String(err),
+			}),
+		);
+}
+
 /** One reconcile pass over every service with a desired state. Idempotent; one replica at a time. */
 export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 	return withLock(ctx.bus.redis, "ls:lock:reconcile", 120_000, async () => {
@@ -306,29 +327,16 @@ export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 			.leftJoin(serviceAutoscale, eq(serviceAutoscale.serviceId, service.id))
 			.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
 			.where(ne(service.kind, "compose"));
-		const active = await ctx.db
-			.selectDistinct({ serviceId: deployment.serviceId })
-			.from(deployment)
-			.innerJoin(service, eq(service.id, deployment.serviceId))
-			.where(
-				and(
-					ne(service.kind, "compose"),
-					notInArray(deployment.status, terminal),
-				),
-			);
-		const busy = new Set(active.map((d) => d.serviceId));
+		const ids = rows.map((r) => r.service.id);
+		const busy = await deployingServices(ctx.db, ids);
 		// A backup or restore holding a service at zero replicas owns it until it ends.
-		const paused = await pausedServices(
-			ctx,
-			rows.map((r) => r.service.id),
-		);
+		const paused = await pausedServices(ctx, ids);
+		const environmentIds = new Set<string>();
 		for (const r of rows) {
+			const owned = busy.has(r.service.id) || paused.has(r.service.id);
+			if (!owned && r.deployed) environmentIds.add(r.service.environmentId);
 			try {
-				await reconcileService(
-					ctx,
-					r,
-					busy.has(r.service.id) || paused.has(r.service.id),
-				);
+				await reconcileService(ctx, r, owned);
 			} catch (e) {
 				log("error", "reconcile failed", {
 					serviceId: r.service.id,
@@ -336,6 +344,7 @@ export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 				});
 			}
 		}
+		await repairNetworks(ctx, [...environmentIds]);
 		// A deploy job lost with Redis or a missed event: queue it again (same job id, so no duplicate).
 		for (const id of busy) await enqueueDeploy(ctx.queues, id);
 	});

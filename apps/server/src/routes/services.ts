@@ -29,7 +29,7 @@ import {
 	service,
 	serviceStatus,
 } from "@logistack/db";
-import { and, asc, desc, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
@@ -187,40 +187,39 @@ const ServicePatch = patchOf(
 );
 
 /** List items for the services matching `where`, by name. */
-export async function listServices(
-	db: Pick<Db, "select" | "selectDistinctOn">,
-	where: SQL,
-) {
+export async function listServices(db: Pick<Db, "select">, where: SQL) {
+	// One index probe per service, not every deployment they ever had. NULLS LAST matches the index.
+	const latest = db
+		.select()
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, service.id),
+				ne(deployment.status, "skipped"),
+			),
+		)
+		.orderBy(sql`${deployment.createdAt} desc nulls last`)
+		.limit(1)
+		.as("latest");
 	const rows = await db
-		.select({ service, status: serviceStatus })
+		.select()
 		.from(service)
 		.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
+		.leftJoinLateral(latest, sql`true`)
 		.where(where)
 		.orderBy(asc(service.name));
 	const ids = rows.map((r) => r.service.id);
-	const [latest, hosts] = ids.length
-		? await Promise.all([
-				db
-					.selectDistinctOn([deployment.serviceId])
-					.from(deployment)
-					.where(
-						and(
-							inArray(deployment.serviceId, ids),
-							ne(deployment.status, "skipped"),
-						),
-					)
-					.orderBy(deployment.serviceId, desc(deployment.createdAt)),
-				db
-					.select({
-						serviceId: domain.serviceId,
-						hostname: domain.hostname,
-					})
-					.from(domain)
-					.where(inArray(domain.serviceId, ids))
-					.orderBy(asc(domain.hostname)),
-			])
-		: [[], []];
-	return rows.map(({ service: s, status }) => ({
+	const hosts = ids.length
+		? await db
+				.select({
+					serviceId: domain.serviceId,
+					hostname: domain.hostname,
+				})
+				.from(domain)
+				.where(inArray(domain.serviceId, ids))
+				.orderBy(asc(domain.hostname))
+		: [];
+	return rows.map(({ service: s, service_status: status, latest }) => ({
 		...s,
 		status: {
 			observed: status?.observed ?? ("unknown" as const),
@@ -228,7 +227,7 @@ export async function listServices(
 			replicasDesired: status?.replicasDesired ?? 0,
 			observedAt: status?.observedAt ?? null,
 		},
-		latestDeployment: latest.find((d) => d.serviceId === s.id) ?? null,
+		latestDeployment: latest,
 		domains: hosts.filter((h) => h.serviceId === s.id).map((h) => h.hostname),
 	}));
 }

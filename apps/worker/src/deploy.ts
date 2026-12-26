@@ -18,7 +18,13 @@ import {
 	specSnapshot,
 	transition,
 } from "@logistack/core";
-import { deployment, environment, project, service } from "@logistack/db";
+import {
+	type Db,
+	deployment,
+	environment,
+	project,
+	service,
+} from "@logistack/db";
 import { and, asc, eq, inArray, not } from "drizzle-orm";
 import {
 	desiredInput,
@@ -601,6 +607,23 @@ async function failAll(ctx: Ctx, pending: DeploymentRow[], error: string) {
 }
 
 export const terminal = deploymentStatuses.filter(isTerminal);
+
+/** Which of these services a deployment owns right now. */
+export async function deployingServices(
+	db: Db,
+	ids: string[],
+): Promise<Set<string>> {
+	const rows = await db
+		.selectDistinct({ serviceId: deployment.serviceId })
+		.from(deployment)
+		.where(
+			and(
+				inArray(deployment.serviceId, ids),
+				not(inArray(deployment.status, terminal)),
+			),
+		);
+	return new Set(rows.map((d) => d.serviceId));
+}
 
 async function archived(ctx: Ctx, serviceId: string): Promise<boolean> {
 	const [row] = await ctx.db

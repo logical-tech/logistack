@@ -12,8 +12,8 @@ import { meQuery } from "@/lib/api/access";
 import { instanceStatusQuery } from "@/lib/api/instance";
 import { useLiveHostSamples } from "@/lib/api/monitoring";
 import { useOrgEventRefresh } from "@/lib/api/org-events";
-import { auth } from "@/lib/auth";
 import { useDocumentBranding } from "@/lib/document-branding";
+import { sessionQuery } from "@/lib/session";
 import { ENROL_PATH, shouldEnrol } from "@/lib/two-factor-gate";
 
 /** Paths a Work-only actor may open; anything else redirects to `/work` (section 3). */
@@ -28,7 +28,7 @@ export const Route = createFileRoute("/_app")({
 		const status =
 			await context.queryClient.ensureQueryData(instanceStatusQuery);
 		if (!status.setupCompleted) throw redirect({ to: "/setup" });
-		const user = await auth.getSession();
+		const user = await context.queryClient.fetchQuery(sessionQuery);
 		if (!user) {
 			throw redirect({ to: "/sign-in", search: { redirect: location.href } });
 		}

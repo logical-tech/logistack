@@ -33,8 +33,8 @@ import { useHomeDns } from "@/lib/api/home-dns";
 import { useHomeProxy } from "@/lib/api/home-proxy";
 import { projectsQuery } from "@/lib/api/projects";
 import { useWorkSearch } from "@/lib/api/work-queries";
-import { auth } from "@/lib/auth";
 import { navGroups } from "@/lib/nav";
+import { useSignOut } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
 
 const CommandMenuContext = createContext<(open: boolean) => void>(() => {});
@@ -43,6 +43,7 @@ export const useCommandMenu = () => use(CommandMenuContext);
 export function CommandMenuProvider({ children }: { children: ReactNode }) {
 	const [open, setOpen] = useState(false);
 	const navigate = useNavigate();
+	const signOut = useSignOut();
 	const { resolved, setTheme } = useTheme();
 	const { ops, work } = useSurfaces();
 	const { data: projects = [] } = useQuery({
@@ -265,12 +266,7 @@ export function CommandMenuProvider({ children }: { children: ReactNode }) {
 								</CommandGroup>
 							))}
 						<CommandGroup heading="Account">
-							<CommandItem
-								onSelect={run(async () => {
-									await auth.signOut();
-									await navigate({ to: "/sign-in" });
-								})}
-							>
+							<CommandItem onSelect={run(() => signOut())}>
 								<LogOut /> Sign out
 								<CommandShortcut>⇧⌘Q</CommandShortcut>
 							</CommandItem>
