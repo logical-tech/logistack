@@ -27,7 +27,6 @@ import {
 } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 import { EmptyState } from "@/components/empty-state";
 import { Page } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -89,16 +88,9 @@ import { useOpenTask } from "./task-sheet/open-task";
 import { NewFromTemplateWizard } from "./templates/new-from-template-wizard";
 import { useQuickCreate, useWorkProjectContext } from "./use-work-project";
 import { useWorkSubscription } from "./use-work-subscription";
+import type { ViewSearch } from "./view-search";
 import { VIEW_COMPONENTS } from "./views/registry";
 import type { WorkProjectContext } from "./views/types";
-
-export const viewSearch = z.object({
-	/** Ad-hoc filter as compact JSON (`null` = cleared); absent = the view's saved filter. */
-	filter: z.string().optional().catch(undefined),
-	q: z.string().optional().catch(undefined),
-	list: z.string().optional().catch(undefined),
-});
-type ViewSearch = z.infer<typeof viewSearch>;
 
 const parseFilter = (
 	raw: string | undefined,

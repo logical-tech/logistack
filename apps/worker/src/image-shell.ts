@@ -26,7 +26,7 @@ export async function probeImageShell(
 			});
 		});
 		// A leftover from a crashed probe holds the name.
-		await docker.containers.remove(name, true).catch((e) => {
+		await docker.containers.remove(name, true, true).catch((e) => {
 			if (!notFound(e)) throw e;
 		});
 		const { Id } = await docker.containers.create(name, {
@@ -44,7 +44,7 @@ export async function probeImageShell(
 			if (notFound(e)) return false;
 			throw e;
 		} finally {
-			await docker.containers.remove(Id, true);
+			await docker.containers.remove(Id, true, true);
 		}
 	} catch {
 		return null;

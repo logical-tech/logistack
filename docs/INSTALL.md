@@ -186,7 +186,7 @@ git tag -a v0.2.0 -m v0.2.0
 git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` then builds the four images natively on amd64 and arm64 runners with `LOGISTACK_VERSION` and `LOGISTACK_COMMIT` baked in, provenance and SBOM attestations attached, and pushes `ghcr.io/logical-tech/<image>:0.2.0` plus `latest` (a tag with a `-`, such as `v0.3.0-rc.1`, is a prerelease and skips `latest`). Finally it creates the GitHub Release with notes from the conventional commits since the previous tag (`.github/release-notes.sh`) and attaches `install.sh`, pinned to that release, and `stack.yml`.
+`.github/workflows/release.yml` then builds the four images natively on amd64 and arm64 runners with `LOGISTACK_VERSION` and `LOGISTACK_COMMIT` baked in, provenance and SBOM attestations attached, and pushes `ghcr.io/logical-tech/<image>:0.2.0` plus `latest` (a tag with a `-`, such as `v0.3.0-rc.1`, is a prerelease and skips `latest`). Finally it creates the GitHub Release with notes from the conventional commits since the previous tag (`.github/release-notes.sh`), or from `.github/release-notes/<tag>.md` when that file exists, and attaches `install.sh`, pinned to that release, and `stack.yml`.
 
 GitHub has no API to change a container package's visibility. After the first release, once per package (`logistack`, `logistack-worker`, `logistack-agent`, `logistack-caddy`): open it under the organization's **Packages**, then **Package settings > Danger Zone > Change visibility > Public**. The release job's last step warns while an image still needs credentials to pull.
 

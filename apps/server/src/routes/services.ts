@@ -29,10 +29,11 @@ import {
 	service,
 	serviceStatus,
 } from "@logistack/db";
-import { and, asc, desc, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { deploymentColumns } from "../columns.ts";
 import type { Env } from "../env.ts";
 import { Failure, one } from "../errors.ts";
 import { envelope } from "../events.ts";
@@ -187,40 +188,39 @@ const ServicePatch = patchOf(
 );
 
 /** List items for the services matching `where`, by name. */
-export async function listServices(
-	db: Pick<Db, "select" | "selectDistinctOn">,
-	where: SQL,
-) {
+export async function listServices(db: Pick<Db, "select">, where: SQL) {
+	// One index probe per service, not every deployment they ever had. NULLS LAST matches the index.
+	const latest = db
+		.select(deploymentColumns)
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, service.id),
+				ne(deployment.status, "skipped"),
+			),
+		)
+		.orderBy(sql`${deployment.createdAt} desc nulls last`)
+		.limit(1)
+		.as("latest");
 	const rows = await db
-		.select({ service, status: serviceStatus })
+		.select()
 		.from(service)
 		.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
+		.leftJoinLateral(latest, sql`true`)
 		.where(where)
 		.orderBy(asc(service.name));
 	const ids = rows.map((r) => r.service.id);
-	const [latest, hosts] = ids.length
-		? await Promise.all([
-				db
-					.selectDistinctOn([deployment.serviceId])
-					.from(deployment)
-					.where(
-						and(
-							inArray(deployment.serviceId, ids),
-							ne(deployment.status, "skipped"),
-						),
-					)
-					.orderBy(deployment.serviceId, desc(deployment.createdAt)),
-				db
-					.select({
-						serviceId: domain.serviceId,
-						hostname: domain.hostname,
-					})
-					.from(domain)
-					.where(inArray(domain.serviceId, ids))
-					.orderBy(asc(domain.hostname)),
-			])
-		: [[], []];
-	return rows.map(({ service: s, status }) => ({
+	const hosts = ids.length
+		? await db
+				.select({
+					serviceId: domain.serviceId,
+					hostname: domain.hostname,
+				})
+				.from(domain)
+				.where(inArray(domain.serviceId, ids))
+				.orderBy(asc(domain.hostname))
+		: [];
+	return rows.map(({ service: s, service_status: status, latest }) => ({
 		...s,
 		status: {
 			observed: status?.observed ?? ("unknown" as const),
@@ -228,7 +228,7 @@ export async function listServices(
 			replicasDesired: status?.replicasDesired ?? 0,
 			observedAt: status?.observedAt ?? null,
 		},
-		latestDeployment: latest.find((d) => d.serviceId === s.id) ?? null,
+		latestDeployment: latest,
 		domains: hosts.filter((h) => h.serviceId === s.id).map((h) => h.hostname),
 	}));
 }
@@ -549,7 +549,7 @@ export const services = router()
 				security,
 				summary: "Delete a service",
 				description:
-					"Removes the desired state. Docker objects labelled with this service are garbage-collected by the reconciler.",
+					"Removes the desired state. Docker objects labelled with this service are garbage-collected by the reconciler. Its backup policies go too, and with them the only key LogiStack has for its encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("service"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },
@@ -579,7 +579,7 @@ export const services = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(deploymentColumns)
 				.from(deployment)
 				.where(eq(deployment.serviceId, c.req.valid("param").id))
 				.orderBy(desc(deployment.createdAt))
@@ -599,7 +599,7 @@ export const services = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(deploymentColumns)
 				.from(deployment)
 				.where(eq(deployment.id, c.req.valid("param").id));
 			return c.json(one(rows, "deployment"), 200);
@@ -632,7 +632,7 @@ export const services = router()
 						serviceId,
 						trigger: actor.kind === "user" ? "manual" : "api",
 					})
-					.returning(),
+					.returning(deploymentColumns),
 			);
 			c.set("auditResourceId", row.id);
 			await c.var.deps.bus.publishEvent(

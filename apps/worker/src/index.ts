@@ -53,7 +53,7 @@ import { openDestination } from "./open-destination.ts";
 import { queueWindowRun, scanAll } from "./patching.ts";
 import { reconcilePlugins } from "./plugins.ts";
 import { expirePreviews } from "./previews.ts";
-import { listenForSyncRequests, syncProxy } from "./proxy.ts";
+import { listenForSyncRequests, syncProxy, watchCaddy } from "./proxy.ts";
 import { switchProxy } from "./proxy-switch.ts";
 import {
 	createQueues,
@@ -136,21 +136,10 @@ async function followDocker(ctx: Ctx, signal: AbortSignal) {
 	while (!signal.aborted) {
 		try {
 			for await (const ev of ctx.docker.events({
-				filters: { type: ["service", "container"] },
+				filters: { type: ["service"] },
 				signal,
 			}) as AsyncIterable<DockerEvent>) {
-				const swarmService =
-					ev.Actor.Attributes["com.docker.swarm.service.name"];
-				if (
-					ev.Type === "container" &&
-					ev.Action === "start" &&
-					swarmService === ctx.cfg.LS_CADDY_SERVICE
-				)
-					await enqueueProxySync(ctx.queues, "caddy task started");
-				if (
-					ev.Type === "service" &&
-					["create", "update", "remove"].includes(ev.Action)
-				)
+				if (["create", "update", "remove"].includes(ev.Action))
 					await enqueueReconcile(ctx.queues, `service ${ev.Action}`);
 			}
 		} catch (e) {
@@ -493,6 +482,7 @@ export async function startWorker(cfg: Config): Promise<RunningWorker> {
 	});
 	const events = new AbortController();
 	void followDocker(ctx, events.signal);
+	void watchCaddy(ctx, events.signal);
 	const stopMonitoring = await startMonitoring(ctx);
 
 	// A master key rotation: re-encrypt to the new key before anything writes more under the old one.

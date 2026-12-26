@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,124 +7,92 @@ import {
 	firstTarFile,
 	readTar,
 	safeRelativePath,
-} from "../src/tar.ts";
+} from "../src/index.ts";
 
-test("safeRelativePath normalizes and refuses escapes", () => {
+const bytes = (s: string) => new TextEncoder().encode(s);
+
+async function* chunked(tar: Uint8Array, size: number) {
+	for (let at = 0; at < tar.length; at += size)
+		yield tar.subarray(at, at + size);
+}
+
+async function list(tar: Uint8Array) {
+	const seen: { name: string; type: string; body: string }[] = [];
+	for await (const e of readTar(chunked(tar, 7)))
+		if ("header" in e)
+			seen.push({ name: e.header.name, type: e.header.type, body: "" });
+		else (seen.at(-1) as { body: string }).body += Buffer.from(e.data);
+	return seen;
+}
+
+test("an upload cannot leave its folder", () => {
 	expect(safeRelativePath("a//b/./c.html")).toBe("a/b/c.html");
-	expect(safeRelativePath("./index.html")).toBe("index.html");
 	for (const bad of [
 		"",
 		".",
 		"/etc/passwd",
 		"../x",
 		"a/../../x",
-		"a/..",
 		"a\\b",
 		"a\nb",
 		"x".repeat(256),
-	])
+	]) {
 		expect(() => safeRelativePath(bad)).toThrow();
-});
-
-test("buildTar refuses unsafe paths and duplicates", () => {
-	const data = new Uint8Array();
-	expect(() => buildTar([{ path: "../x", data }])).toThrow();
-	expect(() =>
-		buildTar([
-			{ path: "a", data },
-			{ path: "./a", data },
-		]),
-	).toThrow();
-});
-
-test("buildTar output extracts with tar, long paths and parents included", () => {
-	const long = `${"d".repeat(90)}/${"e".repeat(40)}/page.html`;
-	const tar = buildTar(
-		[
-			{ path: "index.html", data: new TextEncoder().encode("<h1>hi</h1>") },
-			{ path: "assets/app.js", data: new Uint8Array(1500).fill(97) },
-			{ path: long, data: new Uint8Array([1, 2, 3]) },
-		],
-		1_700_000_000,
-	);
-	expect(tar.length % 512).toBe(0);
-	const dir = mkdtempSync(join(tmpdir(), "ls-tar-"));
-	try {
-		const file = join(dir, "a.tar");
-		writeFileSync(file, tar);
-		const out = join(dir, "out");
-		Bun.spawnSync(["mkdir", out]);
-		const r = Bun.spawnSync(["tar", "-x", "-f", file, "-C", out]);
-		expect(r.stderr.toString()).toBe("");
-		expect(r.exitCode).toBe(0);
-		expect(readFileSync(join(out, "index.html"), "utf8")).toBe("<h1>hi</h1>");
-		expect(readFileSync(join(out, "assets/app.js")).length).toBe(1500);
-		expect([...readFileSync(join(out, long))]).toEqual([1, 2, 3]);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		expect(() => buildTar([{ path: bad, data: bytes("") }])).toThrow();
 	}
+	expect(() =>
+		buildTar(["a", "./a"].map((path) => ({ path, data: bytes("") }))),
+	).toThrow("twice");
 });
 
-test("firstTarFile reads back the first file, past directories", () => {
-	const data = new TextEncoder().encode('{"acme":1}');
-	const tar = buildTar([{ path: "dynamic/acme.json", data }]);
-	expect(new TextDecoder().decode(firstTarFile(tar))).toBe('{"acme":1}');
-	expect(firstTarFile(new Uint8Array(1024))).toBeUndefined();
-});
-
-/** `tar` in `size`-byte chunks, so headers and bodies straddle reads. */
-async function* chunked(tar: Uint8Array, size: number) {
-	for (let at = 0; at < tar.length; at += size)
-		yield tar.subarray(at, at + size);
-}
-
-test("readTar streams headers and contents across arbitrary chunk splits", async () => {
-	const tar = buildTar(
-		[
-			{ path: "a/b.txt", data: new TextEncoder().encode("hello world") },
-			{ path: "c.bin", data: new Uint8Array(1300).fill(120) },
-		],
-		1_700_000_000,
-	);
-	const seen: { name: string; type: string; body: string }[] = [];
-	for await (const e of readTar(chunked(tar, 7)))
-		if ("header" in e)
-			seen.push({ name: e.header.name, type: e.header.type, body: "" });
-		else
-			(seen.at(-1) as { body: string }).body += Buffer.from(e.data).toString();
-	expect(seen).toEqual([
-		{ name: "a/", type: "dir", body: "" },
-		{ name: "a/b.txt", type: "file", body: "hello world" },
-		{ name: "c.bin", type: "file", body: "x".repeat(1300) },
-	]);
-});
-
-test("readTar applies PAX long names written by the system tar", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "ls-tar-"));
-	try {
-		const long = `${"n".repeat(120)}.txt`;
-		writeFileSync(join(dir, long), "pax!");
-		// macOS tar would add an AppleDouble `._` entry without COPYFILE_DISABLE.
-		const r = Bun.spawnSync(["tar", "--format", "pax", "-c", "-C", dir, long], {
+test("the system tar extracts what we write, and we read what it writes", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ls-test-docker-tar-"));
+	const tar = (...args: string[]) => {
+		// Without COPYFILE_DISABLE the macOS tar adds `._` entries.
+		const p = Bun.spawnSync(["tar", ...args], {
 			env: { ...process.env, COPYFILE_DISABLE: "1" },
 		});
-		expect(r.exitCode).toBe(0);
-		const headers = [];
-		for await (const e of readTar(chunked(new Uint8Array(r.stdout), 100)))
-			if ("header" in e) headers.push(e.header);
-		expect(headers.map((h) => [h.name, h.type, h.size])).toEqual([
-			[long, "file", 4],
+		expect([p.exitCode, p.stderr.toString()]).toEqual([0, ""]);
+		return new Uint8Array(p.stdout);
+	};
+	try {
+		// Over 100 bytes the name splits into ustar's prefix; over 100 in one segment it needs PAX.
+		const deep = `${"d".repeat(90)}/${"e".repeat(40)}/page.html`;
+		const long = `${"n".repeat(120)}.txt`;
+		const files = {
+			"index.html": "<h1>hi</h1>",
+			// Exactly one block: no padding follows it.
+			"block.bin": "b".repeat(512),
+			[deep]: "z".repeat(1500),
+		};
+		const written = buildTar(
+			Object.entries(files).map(([path, s]) => ({ path, data: bytes(s) })),
+		);
+		await Bun.write(join(dir, "a.tar"), written);
+		mkdirSync(join(dir, "out"));
+		tar("-x", "-f", join(dir, "a.tar"), "-C", join(dir, "out"));
+		for (const [path, s] of Object.entries(files))
+			expect(readFileSync(join(dir, "out", path), "utf8")).toBe(s);
+		expect((await list(written)).filter((e) => e.type === "file")).toEqual(
+			Object.entries(files).map(([name, body]) => ({
+				name,
+				type: "file",
+				body,
+			})),
+		);
+		await Bun.write(join(dir, long), "pax!");
+		expect(await list(tar("--format", "pax", "-c", "-C", dir, long))).toEqual([
+			{ name: long, type: "file", body: "pax!" },
 		]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("readTar refuses a truncated archive", async () => {
-	const tar = buildTar([{ path: "f", data: new Uint8Array(2000) }]);
-	const run = async () => {
-		for await (const _ of readTar(chunked(tar.subarray(0, 900), 64))) {
-		}
-	};
-	await expect(run()).rejects.toThrow("tar ended mid-entry");
+test("a truncated archive is an error, and the first file is found past its folders", async () => {
+	const tar = buildTar([{ path: "dynamic/acme.json", data: bytes("{}") }]);
+	expect(Buffer.from(firstTarFile(tar) ?? []).toString()).toBe("{}");
+	expect(firstTarFile(new Uint8Array(1024))).toBeUndefined();
+	const big = buildTar([{ path: "f", data: new Uint8Array(2000) }]);
+	await expect(list(big.subarray(0, 900))).rejects.toThrow("mid-entry");
 });

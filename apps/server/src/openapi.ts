@@ -8,6 +8,7 @@ import {
 	EnvironmentColor,
 	EnvironmentKind,
 	PreviewInfo,
+	partialOf,
 	ServiceIcon,
 	ServiceKind,
 	ServiceSpec,
@@ -172,6 +173,7 @@ export const Deployment = z
 
 /** PATCH body: every field optional, at least one present. */
 export const patchOf = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =>
-	schema
-		.partial()
-		.refine((o) => Object.keys(o).length > 0, "nothing to update");
+	partialOf(schema).refine(
+		(o) => Object.keys(o).length > 0,
+		"nothing to update",
+	);

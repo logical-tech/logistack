@@ -3,6 +3,7 @@ import {
 	DatabaseAccessList,
 	DatabaseAccessView,
 	type DatabaseEngine,
+	DatabaseLogin,
 	DatabaseUpgradeInput,
 	DatabaseUpgradeView,
 	PortForwardInput,
@@ -22,7 +23,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { requireActor } from "../actor.ts";
 import { clientIp, mutation } from "../audit.ts";
-import { credentials, LOGIN } from "../database.ts";
+import { credentials, ENV_KEYS, LOGIN } from "../database.ts";
 import type { Env } from "../env.ts";
 import { Failure, notFound } from "../errors.ts";
 import { portHolders } from "../host-settings.ts";
@@ -30,6 +31,7 @@ import { body, errors, json, router, security } from "../openapi.ts";
 import { requestProxySync } from "../redis.ts";
 import { runQueues } from "../run-queues.ts";
 import { byParam, requirePermission } from "../scope.ts";
+import { effectiveVars } from "./service-ops.ts";
 
 // Public access, port forwards and major-version upgrades of a database service
 // (docs/plans/database-ops.md). The worker converges gateways to these rows.
@@ -173,6 +175,32 @@ const upgradeView = (
 });
 
 export const databaseAccessRoutes = router()
+	.openapi(
+		createRoute({
+			method: "get",
+			path: "/databases/{id}/login",
+			tags,
+			security,
+			summary: "The user and database name to connect with",
+			description:
+				"Never the password, only the name of the variable that holds it. A user or database name you may not read is given by its variable's name too.",
+			middleware: [requirePermission("read", svc)],
+			request: { params: Id },
+			responses: { 200: json(DatabaseLogin, "Login"), ...errors },
+		}),
+		async (c) => {
+			const { spec } = await databaseRow(c, c.req.valid("param").id);
+			const vars = (await effectiveVars(c, ENV_KEYS)).filter(
+				(v) => !v.overridden,
+			);
+			const login = LOGIN[spec.engine]?.(
+				Object.fromEntries(vars.map((v) => [v.key, v.value ?? v.key])),
+			);
+			if (!login) throw notFound("login");
+			const { user, database, passwordKey } = login;
+			return c.json({ user, database, passwordKey }, 200);
+		},
+	)
 	.openapi(
 		createRoute({
 			method: "get",

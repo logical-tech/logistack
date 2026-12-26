@@ -1,10 +1,15 @@
 import { createRoute, z } from "@hono/zod-openapi";
-import { type PermissionAction, permissionActions } from "@logistack/contracts";
+import {
+	type PermissionAction,
+	partialOf,
+	permissionActions,
+} from "@logistack/contracts";
 import { can, type Resource } from "@logistack/core";
 import { apiKeyUsage, apikey, member, user } from "@logistack/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import {
+	assertHeld,
 	assertOwnershipChange,
 	resolveRole,
 	scopeLabel,
@@ -16,6 +21,7 @@ import {
 	KeyScope,
 	keyMetadata,
 	requireActor,
+	toGrants,
 } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
 import type { Env } from "../env.ts";
@@ -172,7 +178,7 @@ async function assertWithinOwner(
 		grants ? can({ id: ownerId }, a, r, grants) : actorCan(actor, a, r);
 	for (const s of scopes) {
 		const resource = await scopeResource(c, s.scope);
-		const role = await resolveRole(c, s.role);
+		const role = await resolveRole(c, s.role, s.scope);
 		const grant = [{ subjectId: "_", scope: s.scope, role }];
 		const exceeding = permissionActions.filter(
 			(a) => can({ id: "_" }, a, resource, grant) && !ownerCan(a, resource),
@@ -184,6 +190,25 @@ async function assertWithinOwner(
 				{ scope: s.scope, role: s.role, missing: exceeding },
 			);
 	}
+}
+
+/** A service account's key acts as the account, so whoever is handed its secret must hold as much. */
+async function assertKeyHeld(
+	c: Context<Env>,
+	ownerId: string,
+	scopes: KeyScope[] | undefined,
+) {
+	const { userId, organizationId } = requireActor(c);
+	if (ownerId === userId) return;
+	const { db } = c.var.deps;
+	const grants = scopes
+		? await toGrants(db, organizationId, ownerId, scopes)
+		: ((await grantsFor(db, ownerId, ownerId, organizationId)) ?? []);
+	for (const g of grants)
+		await assertHeld(c, g.role, g.scope).catch((e) => {
+			// A grant whose scope is gone allows nothing.
+			if (!(e instanceof Failure && e.code === "not_found")) throw e;
+		});
 }
 
 /** The key's owner: the caller, or one of the organization's service accounts (admins only). */
@@ -206,6 +231,7 @@ async function createKey(
 	},
 ) {
 	const actor = requireActor(c);
+	await assertKeyHeld(c, input.ownerId, input.scopes);
 	const created = await c.var.deps.auth.api.createApiKey({
 		body: {
 			userId: input.ownerId,
@@ -460,7 +486,7 @@ export const apiKeys = router()
 				summary:
 					"Rename a service account or change its organization-wide role",
 				middleware: [requirePermission("admin", inOrganization)],
-				request: { params: IdParam, ...body(ServiceAccountInput.partial()) },
+				request: { params: IdParam, ...body(partialOf(ServiceAccountInput)) },
 				responses: {
 					200: json(z.object({ id: z.string() }), "Updated"),
 					...errors,
@@ -520,6 +546,16 @@ export const apiKeys = router()
 			c.set("auditResourceId", id);
 			if (!(await serviceAccountIds(c)).includes(id))
 				throw notFound("service account");
+			const [m] = await c.var.deps.db
+				.select({ role: member.role })
+				.from(member)
+				.where(
+					and(
+						eq(member.userId, id),
+						eq(member.organizationId, requireActor(c).organizationId),
+					),
+				);
+			await assertOwnershipChange(c, m?.role, undefined);
 			await c.var.deps.db.transaction(async (tx) => {
 				const keys = await tx
 					.select({ id: apikey.id })

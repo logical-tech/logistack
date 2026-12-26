@@ -549,15 +549,14 @@ export type RolloutResult =
 	| { ok: true; warning?: string }
 	| { ok: false; error: string; rolledBack: boolean };
 
-const runningTasks = async (ctx: Ctx, name: string): Promise<Task[]> =>
-	(await ctx.docker.tasks.list({ service: [name] })).filter(
-		(t) => t.DesiredState === "running",
-	);
+/** Long enough to see most containers that die on startup, short enough to wait at every first deployment. */
+const STEADY_MS = 5_000;
 
 /**
  * Waits until Swarm reports the rollout converged. Updates are read from `UpdateStatus`
  * (rollback detection, docs/spikes/docker.md §2); a fresh create has no UpdateStatus, so it
- * waits for every replica of the new spec to be running (healthy, when it has a healthcheck).
+ * waits for every replica of the new spec to be running: healthy when it has a healthcheck, else
+ * still up after STEADY_MS, because a container that exits at once also runs for a moment.
  */
 export async function waitForRollout(
 	ctx: Ctx,
@@ -567,6 +566,7 @@ export async function waitForRollout(
 ): Promise<RolloutResult> {
 	const deadline = Date.now() + o.timeoutMs;
 	const previousStart = applied.before?.UpdateStatus?.StartedAt;
+	const runningSince = new Map<string, number>();
 	for (;;) {
 		o.signal?.throwIfAborted();
 		const svc = await inspectService(ctx, name);
@@ -574,6 +574,10 @@ export async function waitForRollout(
 			return { ok: false, error: "service disappeared", rolledBack: false };
 		const status = svc.UpdateStatus;
 		const ours = status && status.StartedAt !== previousStart;
+		const want =
+			svc.Spec.Mode && "Replicated" in svc.Spec.Mode
+				? svc.Spec.Mode.Replicated.Replicas
+				: 1;
 		if (ours) {
 			switch (status.State) {
 				case "completed":
@@ -592,20 +596,31 @@ export async function waitForRollout(
 						rolledBack: status.State === "rollback_paused",
 					};
 			}
+		} else if (want === 0) {
+			// Nothing to start: Swarm updates no task and reports no status.
+			return { ok: true };
 		} else if (applied.created || !applied.before) {
-			const want =
-				svc.Spec.Mode && "Replicated" in svc.Spec.Mode
-					? svc.Spec.Mode.Replicated.Replicas
-					: 1;
-			const tasks = (await runningTasks(ctx, name)).filter(
+			const tasks = (await ctx.docker.tasks.list({ service: [name] })).filter(
 				(t) =>
 					t.Spec.ContainerSpec.Labels?.["logistack.deployment"] ===
 					o.deploymentId,
 			);
-			if (tasks.filter((t) => t.Status.State === "running").length >= want)
-				return { ok: true };
-			const failed = (await ctx.docker.tasks.list({ service: [name] })).filter(
-				(t) => t.Status.State === "failed" || t.Status.State === "rejected",
+			const once = (t: Task) =>
+				["none", "on-failure"].includes(t.Spec.RestartPolicy?.Condition ?? "");
+			const up = tasks.filter((t) => {
+				if (t.Status.State === "complete") return once(t);
+				if (t.DesiredState !== "running" || t.Status.State !== "running")
+					return false;
+				const [check] = t.Spec.ContainerSpec.Healthcheck?.Test ?? [];
+				if (check && check !== "NONE") return true;
+				if (!runningSince.has(t.ID)) runningSince.set(t.ID, Date.now());
+				return Date.now() - (runningSince.get(t.ID) ?? 0) >= STEADY_MS;
+			});
+			if (up.length >= want) return { ok: true };
+			const failed = tasks.filter(
+				(t) =>
+					["failed", "rejected"].includes(t.Status.State) ||
+					(t.Status.State === "complete" && !once(t)),
 			);
 			if (failed.length >= 3)
 				return {
@@ -621,5 +636,54 @@ export async function waitForRollout(
 				rolledBack: false,
 			};
 		await Bun.sleep(1_000);
+	}
+}
+
+type FailedTask = Pick<Task, "ID" | "Status" | "Spec">;
+
+/** Pure: why the newest failed task of a deployment stopped, in words. */
+export function crashReason(tasks: FailedTask[], deploymentId: string) {
+	const task = tasks
+		.filter(
+			(t) =>
+				["failed", "rejected"].includes(t.Status.State) &&
+				t.Spec.ContainerSpec.Labels?.["logistack.deployment"] === deploymentId,
+		)
+		.sort((a, b) => b.Status.Timestamp.localeCompare(a.Status.Timestamp))[0];
+	if (!task) return;
+	const err = task.Status.Err ?? "";
+	const code = task.Status.ContainerStatus?.ExitCode;
+	const reason = err.includes("unhealthy container")
+		? "the health check failed"
+		: code
+			? `the container exited with code ${code}`
+			: err || task.Status.Message;
+	return { taskId: task.ID, reason };
+}
+
+/** Swarm only says that a rollout failed: what happened to its container, and the last lines it wrote. */
+export async function crashOf(
+	ctx: Pick<Ctx, "docker">,
+	name: string,
+	deploymentId: string,
+): Promise<{ reason: string; output: string[] } | undefined> {
+	try {
+		const crash = crashReason(
+			await ctx.docker.tasks.list({ service: [name] }),
+			deploymentId,
+		);
+		if (!crash) return;
+		let text = "";
+		const dec = new TextDecoder();
+		try {
+			for await (const f of await ctx.docker.tasks.logs(crash.taskId, {
+				tail: 20,
+				signal: AbortSignal.timeout(5_000),
+			}))
+				text += dec.decode(f.data, { stream: true });
+		} catch {} // No output is still a reason.
+		return { reason: crash.reason, output: text.split("\n").filter(Boolean) };
+	} catch {
+		return;
 	}
 }

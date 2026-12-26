@@ -170,17 +170,24 @@ export const mockAdapter: ApiAdapter = {
 				projectCount: db.projects.length,
 				servicesByStatus,
 				recentDeployments: recent,
-				failedBackups: db.backupRuns.map((run) => {
-					const serviceId = db.backupServiceIds[run.id];
-					if (!serviceId) throw new Error(`mock: backup ${run.id} unlinked`);
-					const { service, project } = contextOf(serviceId);
-					return {
-						...run,
-						service: { id: service.id, name: service.name },
-						project: { id: project.id, name: project.name },
-					};
-				}),
-				expiringCertificates: db.certificates,
+				faults: [
+					...db.services.flatMap((s) => {
+						const d = s.latestDeployment;
+						if (d?.status !== "failed") return [];
+						const { service, project } = contextOf(s.id);
+						return {
+							kind: "deployment" as const,
+							id: d.id,
+							name: service.name,
+							service: { id: service.id, name: service.name },
+							project: { id: project.id, name: project.name },
+							since: d.finishedAt ?? d.createdAt,
+							error: d.error,
+						};
+					}),
+					...db.faults,
+				],
+				unchecked: [],
 			});
 		},
 	},

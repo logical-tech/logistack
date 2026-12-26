@@ -52,6 +52,7 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { UnsavedGuard } from "@/components/unsaved-guard";
 import { api } from "@/lib/api";
 import {
 	type AvailableSecret,
@@ -520,6 +521,7 @@ export function VariablesEditor({
 
 	return (
 		<div className="grid gap-8">
+			<UnsavedGuard dirty={dirty && !busy} />
 			<Panel
 				title={title}
 				id={id}

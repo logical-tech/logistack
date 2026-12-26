@@ -32,7 +32,7 @@ describe.skipIf(!hasDocker)("Dokploy importer against Postgres", () => {
 	};
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "import", label: "import" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		const [org] = await h.deps.db

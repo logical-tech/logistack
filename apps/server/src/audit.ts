@@ -12,16 +12,32 @@ export type AuditAction = `${string}.${string}`;
 
 // `config` holds a whole channel config (webhook URLs carry tokens), so it goes wholesale.
 const SECRET_KEY =
-	/password|secret|token|credential|private|authkey|apikey|api_key|accesskey|^headers$|webhookurl|dsn|connectionstring|^uri$|^value$|^config$/i;
+	/password|secret|token|credential|private|authkey|apikey|api_key|accesskey|^headers$|webhookurl|dsn|connectionstring|^uri$|^value$|^config$|^manifest$|^composeyaml$|^originalyaml$/i;
+
+/** Fields that carry a secret in some mutations (`action`, or its MCP name) and are worth recording in others. */
+const SECRET_FIELDS: Record<string, RegExp> = {
+	key: /^ai_provider_key|^instance.sponsor$|^database.rows_write$/,
+	values: /^database.rows_write$/,
+	document: /^database.document_write$/,
+	member: /^database.key_write$/,
+	inputs: /^template.deploy$/,
+};
+const secretField = (action: string, key: string) =>
+	key === "content"
+		? // A config file, except where it is the value of a DNS record.
+			!action.includes("dns_record")
+		: SECRET_FIELDS[key]?.test(action);
 
 /** Replaces every value under a secret-looking key with "[redacted]", at any depth. */
-export function redact(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(redact);
+export function redact(value: unknown, action = ""): unknown {
+	if (Array.isArray(value)) return value.map((v) => redact(v, action));
 	if (value && typeof value === "object")
 		return Object.fromEntries(
 			Object.entries(value).map(([k, v]) => [
 				k,
-				SECRET_KEY.test(k) ? "[redacted]" : redact(v),
+				SECRET_KEY.test(k) || secretField(action, k)
+					? "[redacted]"
+					: redact(v, action),
 			]),
 		);
 	return value;
@@ -209,7 +225,7 @@ export function auditRow(
 		action: row.action,
 		resourceType: row.action.slice(0, row.action.indexOf(".")),
 		resourceId: row.resourceId,
-		diff: redact(row.diff) ?? null,
+		diff: redact(row.diff, row.action) ?? null,
 		ip: clientIp(c),
 		userAgent: c.req.header("user-agent") ?? null,
 		requestId: c.get("requestId"),

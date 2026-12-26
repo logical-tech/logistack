@@ -83,8 +83,7 @@ async function sweep() {
 	const left = (await docker.containers.list({ name: [PREFIX] }, true)).filter(
 		(c) => c.Names.some((n) => n.startsWith(`/${PREFIX}`)),
 	);
-	for (const c of left)
-		await docker.containers.remove(c.Id, true).catch(() => {});
+	for (const c of left) Bun.spawnSync(["docker", "rm", "-f", "-v", c.Id]);
 }
 
 const config = (url: string): DrainsConfig => ({

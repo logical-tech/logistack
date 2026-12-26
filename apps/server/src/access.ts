@@ -56,9 +56,41 @@ export const actionsOf = (role: Grant["role"]): PermissionAction[] =>
 export const isOwner = (actor: Actor) =>
 	actorCan(actor, "delete", organizationResource(actor.organizationId));
 
+/**
+ * Nobody hands out more than they hold: refuses a role that allows, on its scope or below, an
+ * action the actor lacks there.
+ */
+export async function assertHeld(
+	c: Context<Env>,
+	role: Grant["role"],
+	scope: Scope,
+) {
+	const actor = requireActor(c);
+	const resource = await scopeResource(c, scope);
+	const grant = [{ subjectId: "_", scope, role }];
+	// `delete` means something else on the organization than on what it contains.
+	const missing = [
+		resource,
+		...(scope.kind === "organization"
+			? [{ ...resource, type: "project" }]
+			: []),
+	].flatMap((r) =>
+		permissionActions.filter(
+			(a) => can({ id: "_" }, a, r, grant) && !actorCan(actor, a, r),
+		),
+	);
+	if (missing.length > 0)
+		throw new Failure(
+			"forbidden",
+			`you cannot give a role that allows ${[...new Set(missing)].join(", ")}, which you lack there`,
+		);
+}
+
+/** The role `name` stands for, checked to be one the actor may give on `scope` (default: the organization). */
 export async function resolveRole(
 	c: Context<Env>,
 	name: string,
+	scope?: Scope,
 ): Promise<Grant["role"]> {
 	const role = await roleFor(
 		c.var.deps.db,
@@ -67,6 +99,11 @@ export async function resolveRole(
 	);
 	if (!role || name === "member" || name.includes(","))
 		throw new Failure("bad_request", `unknown role '${name}'`);
+	await assertHeld(
+		c,
+		role,
+		scope ?? { kind: "organization", id: requireActor(c).organizationId },
+	);
 	return role;
 }
 

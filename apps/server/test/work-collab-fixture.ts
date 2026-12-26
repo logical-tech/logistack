@@ -8,8 +8,8 @@ import { owner, setupBody, startHarness } from "./harness.ts";
  * A harness with an organization, one project with Work on it, and people in each role:
  * manager, developer, viewer, and `ops` (a custom role with `read` only, no Work access).
  */
-export async function collabFixture(area: string) {
-	const h = await startHarness({ area, label: area });
+export async function collabFixture() {
+	const h = await startHarness();
 	const setup = await h.call("POST", "/api/setup", { body: setupBody });
 	const orgId = setup.json.organizationId as string;
 	const ownerCookie = await h.signIn(owner.email, owner.password);

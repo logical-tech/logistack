@@ -41,7 +41,7 @@ describe.skipIf(!hasDocker)("git stacks", () => {
 	const real = globalThis.fetch;
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "stkgit", label: "stkgit" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = await h.call("POST", "/api/projects", {

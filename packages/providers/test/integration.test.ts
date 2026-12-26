@@ -57,7 +57,7 @@ async function until(ok: () => Promise<boolean>, what: string) {
 
 const removeOwn = () =>
 	Promise.all(
-		[MINIO, MAILPIT].map((n) => docker("rm", "-f", n).catch(() => "")),
+		[MINIO, MAILPIT].map((n) => docker("rm", "-f", "-v", n).catch(() => "")),
 	);
 
 describe.skipIf(!dockerUp)("against real servers", () => {

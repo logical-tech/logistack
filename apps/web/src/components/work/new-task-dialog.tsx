@@ -1,4 +1,5 @@
 /* "New task" from anywhere (`c` outside a project view, or the command palette). */
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -21,8 +22,8 @@ import {
 } from "@/components/ui/select";
 import {
 	useCreateWorkTask,
-	useWorkLists,
-	useWorkProjects,
+	workListsQuery,
+	workProjectsQuery,
 } from "@/lib/api/work-queries";
 import { useOpenTask } from "./task-sheet/open-task";
 
@@ -35,11 +36,18 @@ export function NewTaskDialog({
 	onOpenChange: (o: boolean) => void;
 	projectId?: string;
 }) {
-	const { data: projects = [] } = useWorkProjects();
+	// Mounted closed on every page, so it asks for nothing until it opens.
+	const { data: projects = [] } = useQuery({
+		...workProjectsQuery(),
+		enabled: open,
+	});
 	const live = projects.filter((p) => !p.archived);
 	const [projectId, setProjectId] = useState(initialProject ?? "");
 	const pid = projectId || live[0]?.id || "";
-	const { data: lists = [] } = useWorkLists(pid);
+	const { data: lists = [] } = useQuery({
+		...workListsQuery(pid),
+		enabled: open && !!pid,
+	});
 	const [listId, setListId] = useState("");
 	const lid = lists.some((l) => l.id === listId)
 		? listId

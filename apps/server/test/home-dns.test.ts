@@ -108,7 +108,7 @@ describe.skipIf(!hasDocker)("home dns api", () => {
 	const as = () => ({ headers: { cookie } });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "homedns", label: "homedns" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

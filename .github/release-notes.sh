@@ -4,6 +4,7 @@
 #   bash .github/release-notes.sh v0.2.0 > notes.md
 # Breaking changes (`type!:` or a BREAKING CHANGE footer) come first, then features, fixes and
 # performance. Other types (docs, test, chore, ci, refactor, merges) stay out of the notes.
+# Notes written by hand in .github/release-notes/<tag>.md replace that list.
 set -euo pipefail
 
 tag=${1:?usage: release-notes.sh <tag>}
@@ -28,6 +29,13 @@ while IFS=$'\x1f' read -r -d $'\x1e' sha subject body; do
 		section[$type]+=$line
 	fi
 done < <(git log --no-merges --reverse --format='%H%x1f%s%x1f%b%x1e' "$range")
+
+written=$(dirname "$0")/release-notes/$tag.md
+if [ -f "$written" ]; then
+	cat "$written"
+	echo
+	section=([breaking]="" [feat]="" [fix]="" [perf]="")
+fi
 
 for entry in "breaking:Breaking changes" "feat:Features" "fix:Fixes" "perf:Performance"; do
 	key=${entry%%:*}

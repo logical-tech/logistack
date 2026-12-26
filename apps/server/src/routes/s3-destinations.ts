@@ -1,8 +1,8 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import { encrypt } from "@logistack/core";
-import { backupPolicy, s3Destination } from "@logistack/db";
+import { backupPolicy, backupRun, type Db, s3Destination } from "@logistack/db";
 import { ProviderError } from "@logistack/providers";
-import { and, asc, count, eq } from "drizzle-orm";
+import { and, asc, count, eq, isNull } from "drizzle-orm";
 import { requireActor } from "../actor.ts";
 import { mutation } from "../audit.ts";
 import { Failure, notFound, one } from "../errors.ts";
@@ -34,6 +34,28 @@ export const S3DestinationView = z
 		createdAt: z.string(),
 	})
 	.openapi("S3Destination");
+
+/** A policy that moved on left its earlier backups here; without the destination they cannot be restored. */
+export async function refuseStoredBackups(db: Db, id: string) {
+	const stored = await db.$count(
+		backupRun,
+		and(
+			eq(backupRun.s3DestinationId, id),
+			eq(backupRun.status, "succeeded"),
+			isNull(backupRun.prunedAt),
+		),
+	);
+	if (stored)
+		throw new Failure(
+			"conflict",
+			`${stored} earlier ${stored === 1 ? "backup is" : "backups are"} stored here and could no longer be restored; delete the policy that made ${stored === 1 ? "it" : "them"} first`,
+		);
+	// Only history points here now.
+	await db
+		.update(backupRun)
+		.set({ s3DestinationId: null })
+		.where(eq(backupRun.s3DestinationId, id));
+}
 
 export const Connection = z.object({
 	endpoint: z.url({ protocol: /^https?$/ }),
@@ -240,6 +262,7 @@ export const s3Destinations = router()
 					`${inUse} backup ${inUse === 1 ? "policy writes" : "policies write"} here; move or delete ${inUse === 1 ? "it" : "them"} first`,
 					{ usedBy: inUse },
 				);
+			await refuseStoredBackups(db, id);
 			const rows = await db
 				.delete(s3Destination)
 				.where(owned)

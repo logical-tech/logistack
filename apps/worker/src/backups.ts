@@ -11,6 +11,7 @@ import {
 	decrypt,
 	dockerName,
 	dumpScript,
+	isTerminal,
 	newId,
 	restoreScript,
 } from "@logistack/core";
@@ -18,6 +19,7 @@ import {
 	adoptedVolume,
 	backupPolicy,
 	backupRun,
+	deployment,
 	environment,
 	node,
 	project,
@@ -46,6 +48,7 @@ import {
 	VOLUME_EXTENSION,
 	verifyRestoreScript,
 	volumeBackupScript,
+	volumeCheckScript,
 	volumeRestoreScript,
 } from "./backup-scripts.ts";
 import { log } from "./bus.ts";
@@ -133,11 +136,29 @@ export async function locateTask(
 	return t?.NodeID ? { nodeId: t.NodeID, taskId: t.ID } : undefined;
 }
 
-async function waitForTask(ctx: Ctx, serviceId: string, timeoutMs: number) {
+/** `created`: the service was made for this restore, so a failed deployment ends the wait. */
+async function waitForTask(
+	ctx: Ctx,
+	serviceId: string,
+	timeoutMs: number,
+	created: boolean,
+) {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		const t = await locateTask(ctx, serviceId);
 		if (t) return t;
+		if (created) {
+			const [d] = await ctx.db
+				.select({ status: deployment.status, error: deployment.error })
+				.from(deployment)
+				.where(eq(deployment.serviceId, serviceId))
+				.orderBy(desc(deployment.createdAt))
+				.limit(1);
+			if (d && d.status !== "healthy" && isTerminal(d.status))
+				throw new Error(
+					`the new database was not deployed: ${d.error ?? d.status}`,
+				);
+		}
 		if (Date.now() > deadline)
 			throw new Error(
 				`service ${serviceId} has no running task after ${timeoutMs / 1000}s`,
@@ -330,7 +351,7 @@ export async function script(
 	const r = await job.result;
 	if (r.exitCode !== 0)
 		throw new Error(
-			`exit ${r.exitCode}: ${tail(err.trim() || out.trim(), 600)}`,
+			`exit ${r.exitCode}: ${tail(err.trim() || out.trim(), 600) || "no output"}`,
 		);
 	return out;
 }
@@ -390,6 +411,25 @@ async function readBackup(
 	const d = new Decrypter();
 	d.addIdentity(identity);
 	return d.decrypt(body);
+}
+
+/** Reads the whole stored object and fails when it is not the one the backup wrote. */
+async function checkStored(
+	dest: BackupDestination,
+	src: Run & { objectKey: string },
+	onBytes: (n: number) => void,
+) {
+	const hash = new Bun.CryptoHasher("sha256");
+	let bytes = 0;
+	for await (const chunk of dest.download(src.objectKey)) {
+		hash.update(chunk);
+		bytes += chunk.byteLength;
+		onBytes(bytes);
+	}
+	if (src.checksum && src.checksum !== `sha256:${hash.digest("hex")}`)
+		throw new Error(
+			"the stored backup is damaged: its checksum does not match. Nothing was changed.",
+		);
 }
 
 function stamp(d: Date) {
@@ -560,7 +600,10 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 		.update(backupRun)
 		.set({ sourceRunId: src.id })
 		.where(eq(backupRun.id, run.id));
-	const dest = await openDestination(ctx, policy.s3DestinationId);
+	const dest = await openDestination(
+		ctx,
+		src.s3DestinationId ?? policy.s3DestinationId,
+	);
 	const nodeId =
 		(await locateTask(ctx, svc.id))?.nodeId ?? (await volumeNode(ctx, svc));
 	const tick = progress(ctx, run.id, src.sizeBytes);
@@ -606,7 +649,10 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	const { policy } = l;
 	const src = await sourceRun(ctx, policy.id, job.sourceRunId);
-	const dest = await openDestination(ctx, policy.s3DestinationId);
+	const dest = await openDestination(
+		ctx,
+		src.s3DestinationId ?? policy.s3DestinationId,
+	);
 	const tick = progress(ctx, run.id, src.sizeBytes);
 	const targetId = job.targetServiceId ?? policy.serviceId;
 	const [target] = await ctx.db
@@ -616,8 +662,14 @@ async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	if (!target) throw new Error("the target service is gone");
 
 	if (policy.target === "database") {
+		await checkStored(dest, src, (b) => tick("checking", b));
 		tick("waiting for the database", 0, true);
-		const t = await waitForTask(ctx, target.id, 10 * 60_000);
+		const t = await waitForTask(
+			ctx,
+			target.id,
+			10 * 60_000,
+			target.id !== policy.serviceId,
+		);
 		const engine = engineOf(target);
 		await script(
 			ctx,
@@ -646,55 +698,56 @@ async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	const volume = job.newVolume
 		? `${ctx.cfg.LS_NAME_PREFIX}ls-vol-${body(run.id)}`
 		: await volumeDockerName(ctx, policy.volumeName ?? "");
-	const write = () =>
-		withHelper(
-			ctx,
-			{
-				runId: run.id,
-				orgId: l.orgId,
-				kind: "rst",
-				nodeId,
-				image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
-				command: ["sleep", String(JOB_TIMEOUT_S)],
-				mounts: [
-					{
-						Type: "volume",
-						Source: volume,
-						Target: "/data",
-						VolumeOptions: {
-							Labels: labels(
-								ctx,
-								l.orgId,
-								job.newVolume ? run.id : (policy.volumeName ?? ""),
-								"volume",
-							),
+	await withHelper(
+		ctx,
+		{
+			runId: run.id,
+			orgId: l.orgId,
+			kind: "rst",
+			nodeId,
+			image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
+			command: ["sleep", String(JOB_TIMEOUT_S)],
+			mounts: [
+				{
+					Type: "volume",
+					Source: volume,
+					Target: "/data",
+					VolumeOptions: {
+						Labels: labels(
+							ctx,
+							l.orgId,
+							job.newVolume ? run.id : (policy.volumeName ?? ""),
+							"volume",
+						),
+					},
+				},
+			],
+		},
+		async (helperId) => {
+			const pipe = async (cmd: string, phase: string) =>
+				feed(
+					ctx.nodes.exec(
+						nodeId,
+						{
+							target: { kind: "service", serviceId: helperId },
+							cmd: ["sh", "-c", cmd],
+							stdin: true,
 						},
-					},
-				],
-			},
-			async (helperId) => {
-				const exec = ctx.nodes.exec(
-					nodeId,
-					{
-						target: { kind: "service", serviceId: helperId },
-						cmd: ["sh", "-c", volumeRestoreScript],
-						stdin: true,
-					},
-					{
-						timeoutMs: JOB_TIMEOUT_S * 1000,
-						stdinWindowBytes: STDIN_WINDOW_BYTES,
-					},
-				);
-				await feed(
-					exec,
+						{
+							timeoutMs: JOB_TIMEOUT_S * 1000,
+							stdinWindowBytes: STDIN_WINDOW_BYTES,
+						},
+					),
 					await readBackup(ctx, policy, dest, src.objectKey),
-					(b) => tick("restoring", b),
+					(b) => tick(phase, b),
 				);
-			},
-		);
-	// Writing over a live volume would race the service; a new volume has no writer.
-	if (job.newVolume) await write();
-	else await paused(ctx, target, run.id, write);
+			const write = () => pipe(volumeRestoreScript, "restoring");
+			// A new volume has no writer to race and nothing to lose.
+			if (job.newVolume) return write();
+			await pipe(volumeCheckScript, "checking");
+			await paused(ctx, target, run.id, write);
+		},
+	);
 	tick("done", src.sizeBytes ?? 0, true);
 	return job.newVolume
 		? `Restored into volume ${volume}`
@@ -754,6 +807,7 @@ export async function processBackupJob(
 			patch = {
 				status: "succeeded",
 				objectKey: key,
+				s3DestinationId: l.policy.s3DestinationId,
 				sizeBytes: size,
 				checksum,
 			};

@@ -14,7 +14,7 @@ describe.skipIf(!hasDocker)("build platforms", () => {
 	const as = () => ({ headers: { cookie } });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "march", label: "march" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

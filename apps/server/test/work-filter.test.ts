@@ -72,7 +72,7 @@ const WORDS = [
 describe.skipIf(!hasDocker)("work filter SQL", () => {
 	let w: World;
 	beforeAll(async () => {
-		w = await startWorld("work-filter");
+		w = await startWorld();
 	}, 120_000);
 	afterAll(() => w?.close());
 

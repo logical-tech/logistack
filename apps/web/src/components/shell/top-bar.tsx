@@ -25,7 +25,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useSurfaces } from "@/components/work/shell/work-nav";
 import { RunningTimerPill } from "@/components/work/time/running-timer-pill";
-import { auth, useSessionUser } from "@/lib/auth";
+import { useSessionUser } from "@/lib/auth";
+import { useSignOut } from "@/lib/session";
 import { useCommandMenu } from "./command-menu";
 
 type Crumb = { label: string; to: string };
@@ -76,6 +77,7 @@ function Crumbs() {
 function UserMenu() {
 	const user = useSessionUser();
 	const navigate = useNavigate();
+	const signOut = useSignOut();
 	const initials = (user?.name ?? "?")
 		.split(" ")
 		.map((p) => p[0])
@@ -120,12 +122,7 @@ function UserMenu() {
 					</DropdownMenuItem>
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
-				<DropdownMenuItem
-					onSelect={async () => {
-						await auth.signOut();
-						await navigate({ to: "/sign-in" });
-					}}
-				>
+				<DropdownMenuItem onSelect={() => signOut()}>
 					<LogOut /> Sign out
 				</DropdownMenuItem>
 			</DropdownMenuContent>

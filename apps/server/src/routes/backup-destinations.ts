@@ -38,7 +38,7 @@ import {
 	requirePermission,
 } from "../scope.ts";
 import { BlockedHostError, hostPolicy, resolvePublic } from "../ssrf.ts";
-import { Connection } from "./s3-destinations.ts";
+import { Connection, refuseStoredBackups } from "./s3-destinations.ts";
 
 // Every kind of backup destination. Rows live in `s3_destination` (named for its first kind):
 // S3 keeps its columns, the others keep clear settings in `config` and secrets encrypted as JSON.
@@ -392,6 +392,7 @@ export const backupDestinations = router()
 					`${inUse} backup ${inUse === 1 ? "policy writes" : "policies write"} here; move or delete ${inUse === 1 ? "it" : "them"} first`,
 					{ usedBy: inUse },
 				);
+			await refuseStoredBackups(db, id);
 			const rows = await db
 				.delete(s3Destination)
 				.where(owned)

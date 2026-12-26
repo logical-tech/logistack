@@ -215,14 +215,10 @@ async function waitForCaddy(ctx: Ctx, nodes: string[], deadline: number) {
 	}
 }
 
-/**
- * Caddy starts with no routes. The periodic sync would wait for Swarm to report its task running,
- * seconds after the container is up: MIG-8 measured ~6 s of 404 that way. Push as soon as the task
- * is starting, and again every half second until a Caddy takes it.
- */
+/** Caddy starts with no routes: tries every half second until one is up and takes them. */
 async function firstSync(ctx: Ctx, deadline: number) {
 	while (Date.now() < deadline) {
-		const r = await syncProxy(ctx, { starting: true }).catch((e: unknown) => ({
+		const r = await syncProxy(ctx).catch((e: unknown) => ({
 			instances: 0,
 			failures: [String(e)],
 		}));

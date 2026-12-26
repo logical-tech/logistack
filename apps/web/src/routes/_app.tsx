@@ -7,13 +7,13 @@ import { TopBar } from "@/components/shell/top-bar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useSurfaces, WorkSidebar } from "@/components/work/shell/work-nav";
 import { WorkShortcuts } from "@/components/work/shortcuts";
-import { TaskSheetHost } from "@/components/work/task-sheet/task-sheet";
+import { TaskSheetHost } from "@/components/work/task-sheet/task-sheet-host";
 import { meQuery } from "@/lib/api/access";
 import { instanceStatusQuery } from "@/lib/api/instance";
 import { useLiveHostSamples } from "@/lib/api/monitoring";
 import { useOrgEventRefresh } from "@/lib/api/org-events";
-import { auth } from "@/lib/auth";
 import { useDocumentBranding } from "@/lib/document-branding";
+import { sessionQuery } from "@/lib/session";
 import { ENROL_PATH, shouldEnrol } from "@/lib/two-factor-gate";
 
 /** Paths a Work-only actor may open; anything else redirects to `/work` (section 3). */
@@ -25,16 +25,19 @@ export const Route = createFileRoute("/_app")({
 		task: z.string().startsWith("tsk_").optional().catch(undefined),
 	}),
 	beforeLoad: async ({ context, location }) => {
-		const status =
-			await context.queryClient.ensureQueryData(instanceStatusQuery);
+		const { queryClient } = context;
+		// Asked together: in turn, each would add a round trip before the page asks for its data.
+		const profile = queryClient.ensureQueryData(meQuery).catch(() => undefined);
+		const [status, user] = await Promise.all([
+			queryClient.ensureQueryData(instanceStatusQuery),
+			queryClient.fetchQuery(sessionQuery),
+		]);
 		if (!status.setupCompleted) throw redirect({ to: "/setup" });
-		const user = await auth.getSession();
 		if (!user) {
 			throw redirect({ to: "/sign-in", search: { redirect: location.href } });
 		}
-		const me = await context.queryClient
-			.ensureQueryData(meQuery)
-			.catch(() => undefined);
+		// Only now: a visitor on the way to sign in must not wait for a profile they do not have.
+		const me = await profile;
 		if (me && shouldEnrol(me, location.pathname))
 			throw redirect({ to: ENROL_PATH });
 		const surfaces = (me as { surfaces?: string[] } | undefined)?.surfaces;

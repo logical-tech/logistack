@@ -330,6 +330,17 @@ function PolicyRow({ policy, data }: { policy: BackupPolicy; data: Backups }) {
 		? (describeCron(policy.verifyCron) ?? policy.verifyCron)
 		: null;
 	const last = policy.lastRun;
+	const setEnabled = (enabled: boolean, more?: { onSuccess: () => void }) =>
+		update.mutate(
+			{ id: policy.id, enabled },
+			{
+				...more,
+				onError: (e) =>
+					toast.error("Couldn't change the policy", {
+						description: e.message,
+					}),
+			},
+		);
 	return (
 		<li className="grid gap-4 px-4 py-4">
 			<div className="flex flex-wrap items-start gap-x-4 gap-y-3">
@@ -362,17 +373,7 @@ function PolicyRow({ policy, data }: { policy: BackupPolicy; data: Backups }) {
 						disabled={update.isPending}
 						aria-label={`${policy.enabled ? "Pause" : "Resume"} ${title}`}
 						className="ml-2"
-						onCheckedChange={(enabled) =>
-							update.mutate(
-								{ id: policy.id, enabled },
-								{
-									onError: (e) =>
-										toast.error("Couldn't change the policy", {
-											description: e.message,
-										}),
-								},
-							)
-						}
+						onCheckedChange={(enabled) => setEnabled(enabled)}
 					/>
 					<Button
 						type="button"
@@ -417,13 +418,49 @@ function PolicyRow({ policy, data }: { policy: BackupPolicy; data: Backups }) {
 			</dl>
 			<EncryptionLine policy={policy} />
 			<ConfirmDelete
-				open={deleting}
+				open={deleting && !policy.hasEncryptedBackup}
 				onOpenChange={setDeleting}
 				title={`Stop backing up ${title.toLowerCase()}?`}
 				description="The policy and its run history are removed. Backups already in the bucket stay there and can be restored by hand."
 				action="Delete policy"
 				onConfirm={() => remove.mutateAsync(policy.id)}
 			/>
+			<Dialog
+				open={deleting && policy.hasEncryptedBackup}
+				onOpenChange={setDeleting}
+			>
+				<DialogContent className="sm:max-w-md">
+					<DialogHeader>
+						<DialogTitle>This policy holds the key to its backups</DialogTitle>
+						<DialogDescription className="text-pretty">
+							Its encrypted backups can only be restored with that key, so the
+							policy can't be deleted while they exist.{" "}
+							{policy.enabled
+								? "Turn it off to stop new backups. The ones you have can still be restored."
+								: "It is already off, so no new backups are made. The ones you have can still be restored."}
+						</DialogDescription>
+					</DialogHeader>
+					<DialogFooter>
+						<Button
+							variant={policy.enabled ? "ghost" : "default"}
+							onClick={() => setDeleting(false)}
+						>
+							{policy.enabled ? "Cancel" : "Close"}
+						</Button>
+						{policy.enabled && (
+							<Button
+								disabled={update.isPending}
+								onClick={() =>
+									setEnabled(false, { onSuccess: () => setDeleting(false) })
+								}
+							>
+								{update.isPending && <Loader2 className="animate-spin" />}
+								Turn off
+							</Button>
+						)}
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
 		</li>
 	);
 }

@@ -28,7 +28,7 @@ function docker(...args: string[]): string {
 	return p.stdout.toString().trim();
 }
 const ours = (kind: string, ...extra: string[]) =>
-	docker(kind, "ls", "--filter", `name=${PREFIX}`, ...extra)
+	docker(kind, "ls", ...extra)
 		.split("\n")
 		.filter((n) => n.startsWith(PREFIX));
 
@@ -68,7 +68,7 @@ describe.skipIf(!enabled)("template deploy on the real Swarm", () => {
 
 	beforeAll(async () => {
 		await cleanup();
-		h = await startHarness({ area: "tpl", label: "tpl" });
+		h = await startHarness();
 		for (const net of ["control", "ingress"])
 			docker(
 				"network",

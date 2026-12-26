@@ -5,6 +5,7 @@ import {
 	ArchiveRestore,
 	Boxes,
 	Check,
+	CircleAlert,
 	CopyPlus,
 	Download,
 	ExternalLink,
@@ -94,9 +95,21 @@ function EnvironmentServices({
 	env: Environment;
 	projectId: ProjectId;
 }) {
-	const { data: services } = useQuery(servicesQuery(env.id));
+	const { data: services, error, refetch } = useQuery(servicesQuery(env.id));
 	const { data: stacks } = useQuery(stacksQuery(env.id));
 	if (!services) {
+		if (error)
+			return (
+				<div role="alert">
+					<EmptyState
+						icon={CircleAlert}
+						title="The services couldn't load"
+						description={error.message}
+					>
+						<Button onClick={() => refetch()}>Try again</Button>
+					</EmptyState>
+				</div>
+			);
 		return (
 			<div className="overflow-hidden rounded-xl bg-card ring-1 ring-border">
 				<SkeletonRows rows={4} />

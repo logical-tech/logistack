@@ -81,7 +81,7 @@ describe.skipIf(!hasDocker)("sso providers", () => {
 
 	beforeAll(async () => {
 		restore = mockIssuer();
-		h = await startHarness({ area: "sso", label: "sso" });
+		h = await startHarness();
 		orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		ownerCookie = await h.signIn(owner.email, owner.password);

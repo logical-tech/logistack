@@ -7,6 +7,7 @@ import { Scalar } from "@scalar/hono-api-reference";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
+import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { acmeProxy } from "./acme-proxy.ts";
@@ -195,6 +196,18 @@ export function shellPolicy(indexHtml: string): string {
 }
 
 /**
+ * The API answers worth compressing: large lists of names, counts and published text. Add a route
+ * only when its answer never carries what a person typed in as a value, such as a variable or a spec.
+ */
+const COMPRESSED = [
+	"/api/openapi.json",
+	"/api/projects",
+	"/api/work/projects",
+	"/api/templates",
+	"/api/instance/update",
+];
+
+/**
  * Builds the HTTP app over injected dependencies (real ones in index.ts, containers in tests).
  * `actor` replaces authentication for in-process callers (scripts): every request runs as it.
  */
@@ -218,6 +231,7 @@ export function createApp(deps: Deps, opts: { actor?: Actor } = {}) {
 		await next();
 	});
 	app.use(requestLogger);
+	app.on("GET", COMPRESSED, compress());
 	// Bun.serve allows object-sized bodies for storage uploads and database restores; everything else keeps the old ceiling.
 	const limited = bodyLimit({
 		maxSize: 128 * 1024 * 1024,
@@ -390,8 +404,23 @@ export function createApp(deps: Deps, opts: { actor?: Actor } = {}) {
 		});
 		// A file when one matches, else the app shell for client-side routes.
 		for (const handler of [
-			serveStatic({ root: web }),
-			serveStatic({ root: web, path: "index.html" }),
+			compress(),
+			serveStatic({
+				root: web,
+				// Vite puts a content hash in every name under /assets, so those never go stale.
+				onFound: (_, c) =>
+					c.header(
+						"cache-control",
+						c.req.path.startsWith("/assets/")
+							? "public, max-age=31536000, immutable"
+							: "no-cache",
+					),
+			}),
+			serveStatic({
+				root: web,
+				path: "index.html",
+				onFound: (_, c) => c.header("cache-control", "no-cache"),
+			}),
 		])
 			app.get("*", (c, next) =>
 				isApi(c.req.path) ? next() : handler(c, next),

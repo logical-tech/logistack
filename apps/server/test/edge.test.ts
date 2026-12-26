@@ -32,7 +32,7 @@ describe.skipIf(!hasDocker)("domain edge and service maintenance", () => {
 	const off = { rateLimit: null, block: null, errorPage: null };
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "edge", label: "edge" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = await h.call(

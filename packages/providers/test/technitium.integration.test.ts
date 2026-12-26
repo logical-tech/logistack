@@ -65,18 +65,24 @@ describe.skipIf(!hasDocker)("Technitium client against a real server", () => {
 
 	test("settings apply and read back", async () => {
 		expect(await api.version()).toBe("15.6.2");
-		await api.applySettings(
-			HomeDnsSettings.parse({
-				upstream: { servers: ["1.1.1.1", "9.9.9.9"], protocol: "Udp" },
-				dnssecValidation: false,
-				blocking: { enabled: true, listUrls: [] },
-			}),
-		);
-		const res = await fetch(`${base}/api/settings/get`, {
-			method: "POST",
-			headers: { authorization: `Bearer ${session}` },
-		}).then((r) => r.json() as Promise<{ response: unknown }>);
-		expect(res.response).toMatchObject({
+		const apply = async (listUrls: string[]) => {
+			await api.applySettings(
+				HomeDnsSettings.parse({
+					upstream: { servers: ["1.1.1.1", "9.9.9.9"], protocol: "Udp" },
+					dnssecValidation: false,
+					blocking: { enabled: true, listUrls },
+				}),
+			);
+			const res = await fetch(`${base}/api/settings/get`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${session}` },
+			}).then((r) => r.json() as Promise<{ response: unknown }>);
+			return res.response;
+		};
+		const list = "http://127.0.0.1:9/list.txt";
+		expect(await apply([list])).toMatchObject({ blockListUrls: [list] });
+		// Removing the last list must clear it on the server.
+		expect(await apply([])).toMatchObject({
 			forwarders: ["1.1.1.1", "9.9.9.9"],
 			forwarderProtocol: "Udp",
 			dnssecValidation: false,

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,13 +7,14 @@ import {
 	AGENT_PROTOCOL_VERSION,
 	AGENT_WS_PATH,
 } from "@logistack/contracts";
-import { createDb, node, organization, runMigrations } from "@logistack/db";
+import { createDb, node, organization } from "@logistack/db";
 import { eq } from "drizzle-orm";
+import { testInfra } from "../../../packages/db/test/infra.ts";
 import { closeCluster, cluster } from "../src/cluster.ts";
 import { setLogLevel } from "../src/log.ts";
 import { revokeNode } from "../src/node-tokens.ts";
 import { ACCESS_REVOKED } from "../src/ws.ts";
-import { hasDocker, owner, setupBody, startInfra, webDist } from "./harness.ts";
+import { hasDocker, owner, setupBody } from "./harness.ts";
 
 /**
  * Two api processes on one Postgres and one Redis, behind a Caddy container that round-robins
@@ -33,7 +34,7 @@ type Replica = {
 	proc: ReturnType<typeof Bun.spawn>;
 };
 
-let infra: Awaited<ReturnType<typeof startInfra>>;
+let infra: Awaited<ReturnType<typeof testInfra>>;
 let dist: string;
 let caddyfile: string;
 let caddy: string;
@@ -269,10 +270,13 @@ const nodeRow = (swarmNodeId: string) =>
 describe.skipIf(!hasDocker)("two api replicas behind Caddy", () => {
 	beforeAll(async () => {
 		setLogLevel("silent");
-		infra = await startInfra(AREA, AREA);
-		await runMigrations(infra.databaseUrl);
+		infra = await testInfra();
 		db = createDb(infra.databaseUrl, { max: 2, onnotice: () => {} });
-		dist = webDist();
+		dist = mkdtempSync(join(tmpdir(), `${TAG}-web-`));
+		writeFileSync(
+			join(dist, "index.html"),
+			"<!doctype html><title>shell</title>",
+		);
 		a = await startReplica("a");
 		b = await startReplica("b");
 		caddyfile = join(tmpdir(), `${TAG}-Caddyfile`);
@@ -326,13 +330,12 @@ describe.skipIf(!hasDocker)("two api replicas behind Caddy", () => {
 
 	afterAll(async () => {
 		for (const r of [a, b]) r?.proc.kill("SIGKILL");
-		Bun.spawnSync(["docker", "rm", "-f", CADDY], {
+		Bun.spawnSync(["docker", "rm", "-f", "-v", CADDY], {
 			stdout: "ignore",
 			stderr: "ignore",
 		});
 		closeCluster(infra?.redisUrl ?? "");
 		await db?.$client.end();
-		infra?.stop();
 		if (dist) rmSync(dist, { recursive: true, force: true });
 		if (caddyfile) rmSync(caddyfile, { force: true });
 	});

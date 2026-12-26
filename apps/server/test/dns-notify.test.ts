@@ -173,7 +173,7 @@ describe.skipIf(!hasDocker)("dns, domains, certificates, notifications", () => {
 	});
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "dns", label: "dns" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = await h.call(
@@ -941,7 +941,7 @@ describe.skipIf(!hasDocker)("setup with a DNS provider", () => {
 	let h: Harness;
 	let cf: ReturnType<typeof fakeCloudflare>;
 	beforeAll(async () => {
-		h = await startHarness({ area: "dns", label: "dns" });
+		h = await startHarness();
 		cf = fakeCloudflare();
 	}, 60_000);
 	afterAll(async () => {

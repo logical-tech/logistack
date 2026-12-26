@@ -68,11 +68,42 @@ export function dumpScript(engine: DatabaseEngine): string {
 	}
 }
 
-/** Reads a dump on stdin into the service's own database, replacing what it holds. */
+/**
+ * What a Postgres server LogiStack starts allows. One transaction locks every table it replaces, and
+ * the default of 64 runs out at some 800 of them; this one restores 5,000.
+ */
+export const PG_MAX_LOCKS = 512;
+
+const pgRestore = `set -e
+export PGPASSWORD="$POSTGRES_PASSWORD"
+user=${pgUser} db=${pgDb}
+ask() { psql -X -At -U "$user" -d "$db" -c "$1" </dev/null; }
+tables=$(ask "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'm', 'v', 'S', 'f') and n.nspname <> 'information_schema' and n.nspname not like 'pg\\_%'")
+if [ "$tables" = 0 ]; then
+  pg_restore --exit-on-error --clean --if-exists -U "$user" -d "$db" || {
+    code=$?
+    echo "The database is incomplete. Restore it again." >&2
+    exit $code
+  }
+  exit
+fi
+err=$(pg_restore --single-transaction --clean --if-exists -U "$user" -d "$db" 2>&1) || {
+  code=$?
+  printf '%s\\n' "$err" "Nothing was changed." >&2
+  case $err in *"out of shared memory"*)
+    [ "$(ask "show max_locks_per_transaction")" -ge ${PG_MAX_LOCKS} ] || echo "Deploy this database once, which raises its lock limit, and restore again." >&2
+  esac
+  exit $code
+}`;
+
+/**
+ * Reads a dump on stdin into the service's own database, replacing what it holds. Postgres does it
+ * in one transaction when there is data to lose, so a bad dump leaves the live data as it was.
+ */
 export function restoreScript(engine: DatabaseEngine): string {
 	switch (engine) {
 		case "postgres":
-			return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --clean --if-exists -U ${pgUser} -d ${pgDb}`;
+			return pgRestore;
 		case "mysql":
 			return `set -e\n${myCnf("MYSQL_ROOT_PASSWORD")}\nmysql --defaults-extra-file="$cnf"`;
 		case "mariadb":
@@ -109,11 +140,20 @@ export function upgradeDumpScript(engine: DatabaseEngine): string {
 
 /**
  * Reads `upgradeDumpScript` output into a fresh instance initialised with the same credentials.
- * Postgres replays SQL and goes on past errors: the superuser role it recreates already exists.
+ * Postgres replays SQL, which recreates the superuser role and the database the instance already
+ * made; any other error fails the copy, and so does losing the server, which psql only tells in its
+ * exit code.
  */
 export function upgradeRestoreScript(engine: DatabaseEngine): string {
 	if (engine === "postgres")
-		return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec psql -q -U ${pgUser} -d postgres >/dev/null`;
+		return `set -e
+export PGPASSWORD="$POSTGRES_PASSWORD"
+user=${pgUser} db=${pgDb}
+errors=$({ psql -q -U "$user" -d postgres 2>&1 >/dev/null || echo "psql: error: stopped with exit code $?"; } |
+  grep -E '^(ERROR|FATAL|PANIC|psql: error): ' |
+  grep -vxF -e "ERROR:  role \\"$user\\" already exists" -e "ERROR:  database \\"$db\\" already exists" |
+  sed -n 1,5p)
+[ -z "$errors" ] || { printf '%s\\n' "$errors" >&2; exit 1; }`;
 	return restoreScript(engine);
 }
 

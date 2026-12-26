@@ -170,7 +170,7 @@ export async function runUpgrade(ctx: Ctx, upgradeId: string) {
 						const r = await dump.result;
 						if (r.exitCode !== 0)
 							throw new Error(
-								`the dump failed (exit ${r.exitCode}): ${dumpErr.trim()}`,
+								`the dump failed (exit ${r.exitCode}): ${dumpErr.trim() || "no output on stderr"}`,
 							);
 					}
 					const restore = ctx.nodes.exec(

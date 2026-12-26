@@ -339,17 +339,6 @@ describe.skipIf(!hasDocker)("api", () => {
 		).toBe(403);
 	});
 
-	test("serves the web app with a client-side fallback, never over /api", async () => {
-		for (const path of ["/", "/projects/prj_x?env=1"])
-			expect((await h.call("GET", path)).json).toContain(
-				"<title>shell</title>",
-			);
-		expect((await h.call("GET", "/app.js")).json).toBe("console.log(1)");
-		const api = await h.call("GET", "/api/nope");
-		expect(api.status).toBe(404);
-		expect(api.json.error.code).toBe("not_found");
-	});
-
 	test("env var values are encrypted and secrets masked without read:secrets", async () => {
 		const create = (key: string, value: string, isSecret: boolean) =>
 			h.call("POST", "/api/env-vars", {

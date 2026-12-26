@@ -4,7 +4,8 @@ import { useState } from "react";
 import { AuthHeading, FormAlert, SubmitButton } from "@/components/auth-parts";
 import { buttonVariants } from "@/components/ui/button";
 import { isMock } from "@/lib/api";
-import { auth, authClient, useSessionUser } from "@/lib/auth";
+import { authClient, useSessionUser } from "@/lib/auth";
+import { useSignOut } from "@/lib/session";
 
 export const Route = createFileRoute("/_auth/accept-invitation/$id")({
 	component: AcceptInvitation,
@@ -28,6 +29,7 @@ function AcceptInvitation() {
 	const { id } = Route.useParams();
 	const user = useSessionUser();
 	const navigate = useNavigate();
+	const signOut = useSignOut();
 	const qc = useQueryClient();
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -95,10 +97,7 @@ function AcceptInvitation() {
 				<button
 					type="button"
 					className="font-medium text-foreground underline-offset-4 hover:underline"
-					onClick={async () => {
-						await auth.signOut();
-						await navigate({ to: "/sign-in", search: { redirect: here } });
-					}}
+					onClick={() => signOut(here)}
 				>
 					Sign in as someone else
 				</button>
