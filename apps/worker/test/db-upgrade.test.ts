@@ -93,21 +93,22 @@ describe.skipIf(!hasSwarm)("database major upgrade", () => {
 		await t?.stop();
 	}, 60_000);
 
-	test.concurrent("a copy that lost rows changes nothing and leaves no volume", async () => {
+	test.concurrent("a copy that lost anything changes nothing and leaves no volume", async () => {
 		const db = await database();
-		// The check finds its table through search_path here, but not in the empty one a restore uses.
+		// The index finds its table through search_path here, but not in the empty one a restore uses.
 		await psql(
 			t,
 			db.serviceId,
-			`create function known(int) returns bool language sql as 'select exists (select from orders where id = $1)';
-			create table bad (id int check (known(id))); insert into bad values (1)`,
+			`create function orders_now(int) returns bigint language sql immutable as 'select count(*) from orders';
+			create table report (id int); insert into report values (1);
+			create index on report (orders_now(id))`,
 		);
 		const before = db.volumes();
 		const { upgradeId, done } = await db.start();
 		await done;
 		expect(await row(upgradeId)).toMatchObject({
-			...{ status: "failed", step: "verify" },
-			message: expect.stringContaining("the copy does not match"),
+			...{ status: "failed", step: "copy" },
+			message: expect.stringContaining('relation "orders" does not exist'),
 		});
 		expect(await db.state()).toEqual(untouched);
 		expect(db.volumes()).toEqual(before);

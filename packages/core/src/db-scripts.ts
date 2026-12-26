@@ -112,11 +112,19 @@ export function upgradeDumpScript(engine: DatabaseEngine): string {
 
 /**
  * Reads `upgradeDumpScript` output into a fresh instance initialised with the same credentials.
- * Postgres replays SQL and goes on past errors: the superuser role it recreates already exists.
+ * Postgres replays SQL, which recreates the superuser role and the database the instance already
+ * made; any other error fails the copy.
  */
 export function upgradeRestoreScript(engine: DatabaseEngine): string {
 	if (engine === "postgres")
-		return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec psql -q -U ${pgUser} -d postgres >/dev/null`;
+		return `set -e
+export PGPASSWORD="$POSTGRES_PASSWORD"
+user=${pgUser} db=${pgDb}
+errors=$(psql -q -U "$user" -d postgres 2>&1 >/dev/null |
+  grep -E '^(ERROR|FATAL|PANIC|psql: error): ' |
+  grep -vxF -e "ERROR:  role \\"$user\\" already exists" -e "ERROR:  database \\"$db\\" already exists" |
+  sed -n 1,5p)
+[ -z "$errors" ] || { printf '%s\\n' "$errors" >&2; exit 1; }`;
 	return restoreScript(engine);
 }
 

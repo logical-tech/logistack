@@ -30,10 +30,10 @@ const argvOf = (script: string) => {
 		"pg_dump pg_dumpall pg_restore psql mysqldump mysql mariadb-dump mariadb mongodump mongorestore mongosh redis-cli";
 	const stubs = tools
 		.split(" ")
-		.map((t) => `${t}() { printf '%s\\n' "${t} $*" >&2; }`)
+		.map((t) => `${t}() { printf '%s\\n' "${t} $*" >&9; }`)
 		.join("\n");
 	const p = Bun.spawnSync(
-		["bash", "-c", `exec() { "$@"; }\n${stubs}\n${script}`],
+		["bash", "-c", `exec 9>&2\nexec() { "$@"; }\n${stubs}\n${script}`],
 		{
 			stdin: new Uint8Array(),
 			stdout: "ignore",

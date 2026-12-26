@@ -538,12 +538,40 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			"before",
 		);
 
-		// A failed restore still hands the service back.
+		// A damaged archive is found before the volume is emptied.
+		await write("live");
+		const bytes = await stored(done.objectKey);
 		const dest = await openDestination(t.ctx, destinationId);
-		await dest.upload(done.objectKey ?? "", new Blob(["junk"]).stream(), {});
+		await dest.upload(
+			done.objectKey ?? "",
+			new Blob([bytes.slice(0, bytes.length - 20)]).stream(),
+			{},
+		);
 		expect(
 			await run(policy, "restore", { sourceRunId: done.id }),
 		).toMatchObject({ status: "failed" });
+		expect(docker("exec", await containerOf(t, app), "cat", "/files/a")).toBe(
+			"live",
+		);
+
+		// A backup that fails still hands the service back.
+		const [minio] = await t.db
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.id, destinationId));
+		if (!minio) throw new Error("no destination");
+		const nowhere = id(
+			await t.db
+				.insert(s3Destination)
+				.values({ ...minio, id: undefined, bucket: "missing" })
+				.returning(),
+		);
+		await t.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: nowhere })
+			.where(eq(backupPolicy.id, policy));
+		const [refused] = await Promise.all([run(policy), pause()]);
+		expect(refused).toMatchObject({ status: "failed" });
 		expect(await replicas()).toBe(1);
 	}, 60_000);
 
