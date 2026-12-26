@@ -41,6 +41,7 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { UnsavedGuard } from "@/components/unsaved-guard";
 import { api } from "@/lib/api";
 import { useResourceProfiles } from "@/lib/api/access";
 import { archOf, buildPlatformsQuery } from "@/lib/api/builds";
@@ -790,6 +791,7 @@ export function SettingsForm({
 				</p>
 			)}
 
+			<UnsavedGuard dirty={dirty && !save.isPending} />
 			{dirty && (
 				<div className="t-reveal sticky bottom-4 z-20 flex flex-wrap items-center justify-end gap-2 rounded-xl bg-popover px-4 py-3 shadow-float ring-1 ring-border">
 					<p
