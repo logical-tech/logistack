@@ -39,7 +39,11 @@ export const S3DestinationView = z
 export async function refuseStoredBackups(db: Db, id: string) {
 	const stored = await db.$count(
 		backupRun,
-		and(eq(backupRun.s3DestinationId, id), isNull(backupRun.prunedAt)),
+		and(
+			eq(backupRun.s3DestinationId, id),
+			eq(backupRun.status, "succeeded"),
+			isNull(backupRun.prunedAt),
+		),
 	);
 	if (stored)
 		throw new Failure(
