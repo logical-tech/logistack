@@ -1,0 +1,1 @@
+CREATE INDEX "deployment_created_idx" ON "deployment" USING btree ("created_at");
