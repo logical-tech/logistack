@@ -244,12 +244,28 @@ describe.skipIf(!hasSwarm)("deployments on a real Swarm", () => {
 		expect(await liveDeployment(app)).toBe(next.id);
 	}, 60_000);
 
-	test.concurrent("a first deployment that never starts fails with the reason", async () => {
-		const app = await t.addService(webApp({ command: ["/missing"] }));
-		expect(await t.deploy(app)).toMatchObject({
-			status: "failed",
-			error: expect.stringContaining("tasks keep failing"),
-		});
+	test.concurrent.each([
+		["cannot start", ["/missing"]],
+		["exits at once", ["sh", "-c", "exit 4"]],
+		["exits after a moment", ["sh", "-c", "sleep 2; exit 4"]],
+		["finishes instead of staying up", ["sh", "-c", "sleep 1"]],
+	])(
+		"a first deployment whose container %s fails with the reason",
+		async (_, command) => {
+			const app = await t.addService(webApp({ command }));
+			expect(await t.deploy(app)).toMatchObject({
+				status: "failed",
+				error: expect.stringContaining("tasks keep failing"),
+			});
+		},
+		60_000,
+	);
+
+	test.concurrent("a container that is meant to run once and end counts as deployed", async () => {
+		const app = await t.addService(
+			webApp({ command: ["sh", "-c", "sleep 1"], restart: "on-failure" }),
+		);
+		expect(await t.deploy(app)).toMatchObject({ status: "healthy" });
 	}, 60_000);
 
 	test.concurrent("a database keeps its data when it is deployed again", async () => {
