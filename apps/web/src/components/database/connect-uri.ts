@@ -2,7 +2,7 @@ import type { DatabaseEngine } from "@logistack/contracts";
 import { connectionUri, DATABASE_PORTS } from "@logistack/core/db-access";
 import type { EffectiveEnvVar } from "@/lib/api/service-ops";
 
-type Vars = Pick<EffectiveEnvVar, "key" | "value">[];
+type Vars = Pick<EffectiveEnvVar, "key" | "value" | "overridden">[];
 
 /**
  * How a service of the same environment reaches a database. The password never comes to the page,
@@ -11,8 +11,10 @@ type Vars = Pick<EffectiveEnvVar, "key" | "value">[];
 export function internalConnection(
 	engine: DatabaseEngine,
 	host: string,
-	vars: Vars,
+	all: Vars,
 ) {
+	// A definition a more specific scope replaces never reaches the container.
+	const vars = all.filter((v) => !v.overridden);
 	const read = (...keys: string[]) => {
 		const v = keys.flatMap((k) => vars.find((v) => v.key === k) ?? [])[0];
 		return v && (v.value ?? v.key);
