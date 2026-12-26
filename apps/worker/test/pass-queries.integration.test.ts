@@ -27,7 +27,9 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 	let ctx: Ctx;
 	const networks = new Set<string>();
 	const checked: string[] = [];
+	const broken = new Set<string>();
 	let onTasks: (serviceName: string) => unknown = () => {};
+	let onUpdate: (serviceName: string) => void = () => {};
 
 	const specs = new Map<string, object>();
 	const docker = {
@@ -42,6 +44,7 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 				},
 			}),
 			update: async (name: string, _version: unknown, spec: object) => {
+				onUpdate(name);
 				specs.set(name, spec);
 				return {};
 			},
@@ -49,6 +52,7 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 		networks: {
 			inspect: async (name: string) => {
 				if (name.includes("-env-")) checked.push(name);
+				if (broken.has(name)) throw new Error("network unreachable");
 				if (!networks.has(name))
 					throw new DockerError(404, "not found", "GET", "/networks");
 				return { Id: name, Name: name };
@@ -173,6 +177,40 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 		};
 		await reconcilePass(ctx);
 		expect(networks.has(gone.network)).toBe(false);
+	});
+
+	test("a service is repaired only once its environment's network is back", async () => {
+		const { ids, network } = await seed("repair", 1);
+		const name = svcName(ctx, ids[0] as string);
+		let networkThere: boolean | undefined;
+		onUpdate = (updated) => {
+			if (updated === name) networkThere = networks.has(network);
+		};
+		// Never reconciled before, so its labels are missing.
+		await reconcilePass(ctx);
+		expect(networkThere).toBe(true);
+	});
+
+	test("a network that cannot be checked does not stop the others", async () => {
+		const envs = [
+			await seed("n1", 1),
+			await seed("n2", 1),
+			await seed("n3", 1),
+		];
+		await reconcilePass(ctx);
+		for (const e of envs) networks.delete(e.network);
+		// Whichever comes first fails, so at least one good network is checked after it.
+		checked.length = 0;
+		await reconcilePass(ctx);
+		const order = [...new Set(checked)].filter((n) =>
+			envs.some((e) => e.network === n),
+		);
+		for (const e of envs) networks.delete(e.network);
+		broken.add(order[0] as string);
+		expect(await reconcilePass(ctx)).toBe(true);
+		expect(networks.has(order[1] as string)).toBe(true);
+		expect(networks.has(order[2] as string)).toBe(true);
+		broken.clear();
 	});
 
 	test("only a deployment in flight owns a service", async () => {
