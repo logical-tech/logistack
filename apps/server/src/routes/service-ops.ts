@@ -43,6 +43,7 @@ import { and, desc, eq, inArray, isNotNull, ne, or } from "drizzle-orm";
 import type { Context } from "hono";
 import { type Actor, requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { deploymentColumns } from "../columns.ts";
 import type { Env } from "../env.ts";
 import { Failure, notFound, one, rejectReservedEnvKeys } from "../errors.ts";
 import { envelope } from "../events.ts";
@@ -77,6 +78,8 @@ export const TaskView = z.object({
 	message: z.string().optional(),
 	error: z.string().nullable(),
 	at: z.string().optional(),
+	/** The deployment it runs; unset until the reconciler's next pass after an update. */
+	deployment: z.string().nullish(),
 });
 export type TaskView = z.infer<typeof TaskView>;
 
@@ -99,7 +102,7 @@ const ServiceOverview = Service.extend({
 		/** Set while tasks keep failing. */
 		crashLoop: CrashLoop.nullable(),
 	}),
-	/** Newest healthy deployment: the image the service runs. */
+	/** The deployment the service runs: the newest healthy one, or a failed one that came up after its time limit. */
 	current: Deployment.nullable(),
 	latest: Deployment.nullable(),
 }).openapi("ServiceOverview");
@@ -201,7 +204,10 @@ export async function queueDeployment(
 	const actor = requireActor(c);
 	await refuseArchived(c);
 	const row = one(
-		await c.var.deps.db.insert(deployment).values(values).returning(),
+		await c.var.deps.db
+			.insert(deployment)
+			.values(values)
+			.returning(deploymentColumns),
 	);
 	c.set("auditResourceId", row.id);
 	await c.var.deps.bus.publishEvent(
@@ -235,6 +241,98 @@ async function setDesired(
 		requestProxySync(config.REDIS_URL, reason),
 	]).catch(() => {});
 	return row;
+}
+
+/**
+ * The deployment the service runs. Swarm can finish a rollout after the deployment gave up on it:
+ * when every running task carries that failed deployment, it is the one, not the healthy one before.
+ */
+async function runningDeployment(
+	c: Context<Env>,
+	serviceId: string,
+	tasks: TaskView[],
+) {
+	const [up, ...others] = new Set(
+		tasks.filter((t) => t.state === "running").map((t) => t.deployment),
+	);
+	const late = others.length ? undefined : up;
+	const [row] = await c.var.deps.db
+		.select(deploymentColumns)
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, serviceId),
+				or(
+					eq(deployment.status, "healthy"),
+					late
+						? and(eq(deployment.id, late), eq(deployment.status, "failed"))
+						: undefined,
+				),
+			),
+		)
+		.orderBy(desc(deployment.createdAt))
+		.limit(1);
+	return row;
+}
+
+/** The variables of every scope that apply to the service of this request, or only those named `keys`. */
+export async function effectiveVars(c: Context<Env>, keys?: string[]) {
+	const actor = requireActor(c);
+	const resource = c.get("resource") as Resource;
+	const chain: Record<z.infer<typeof EnvVarScope>, [string, Resource]> = {
+		organization: [
+			resource.organizationId,
+			{ type: "organization", organizationId: resource.organizationId },
+		],
+		project: [
+			resource.projectId ?? "",
+			{
+				...resource,
+				type: "project",
+				environmentId: undefined,
+				serviceId: undefined,
+			},
+		],
+		environment: [
+			resource.environmentId ?? "",
+			{ ...resource, type: "environment", serviceId: undefined },
+		],
+		service: [resource.serviceId ?? "", resource],
+	};
+	const rows = await c.var.deps.db
+		.select()
+		.from(envVar)
+		.where(
+			and(
+				or(
+					...envVarScopes.map((s) =>
+						and(eq(envVar.scope, s), eq(envVar.scopeId, chain[s][0])),
+					),
+				),
+				keys && inArray(envVar.key, keys),
+			),
+		);
+	const rank = (s: z.infer<typeof EnvVarScope>) => envVarScopes.indexOf(s);
+	rows.sort(
+		(a, b) => a.key.localeCompare(b.key) || rank(a.scope) - rank(b.scope),
+	);
+	return Promise.all(
+		rows.map(async ({ valueEncrypted, ...r }) => {
+			// Managed secret values come only from `POST /secrets/{id}/reveal`, which is audited.
+			const reveal =
+				!r.secretId &&
+				(!r.isSecret || actorCan(actor, "read:secrets", chain[r.scope][1]));
+			return {
+				...r,
+				value: reveal
+					? await decrypt(c.var.deps.masterKey, valueEncrypted)
+					: null,
+				overridden: rows.some(
+					(o) => o.key === r.key && rank(o.scope) > rank(r.scope),
+				),
+			};
+		}),
+	);
 }
 
 // The literal path type is what the typed web client is built from.
@@ -279,19 +377,12 @@ export const serviceOps = router()
 				.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
 				.where(eq(service.id, id));
 			if (!row) throw notFound("service");
-			const [tasks, [current], [latest]] = await Promise.all([
-				serviceTasks(c, id),
-				db
-					.select()
-					.from(deployment)
-					.where(
-						and(eq(deployment.serviceId, id), eq(deployment.status, "healthy")),
-					)
-					.orderBy(desc(deployment.createdAt))
-					.limit(1),
+			const tasks = await serviceTasks(c, id);
+			const [current, [latest]] = await Promise.all([
+				runningDeployment(c, id, tasks),
 				// A skipped trigger never ran: the latest deployment is the latest that did or will.
 				db
-					.select()
+					.select(deploymentColumns)
 					.from(deployment)
 					.where(
 						and(eq(deployment.serviceId, id), ne(deployment.status, "skipped")),
@@ -441,7 +532,7 @@ export const serviceOps = router()
 				security,
 				summary: "Rolling restart on the current image",
 				description:
-					"Queues a deployment of the newest healthy deployment's image: no build, Swarm replaces tasks start-first.",
+					"Queues a deployment of the image the service runs: no build, Swarm replaces tasks start-first.",
 				middleware: [requirePermission("deploy", byParam("service"))],
 				request: { params: IdParam },
 				responses: { 202: json(Deployment, "Queued"), ...errors },
@@ -449,14 +540,7 @@ export const serviceOps = router()
 		),
 		async (c) => {
 			const { id } = c.req.valid("param");
-			const [current] = await c.var.deps.db
-				.select()
-				.from(deployment)
-				.where(
-					and(eq(deployment.serviceId, id), eq(deployment.status, "healthy")),
-				)
-				.orderBy(desc(deployment.createdAt))
-				.limit(1);
+			const current = await runningDeployment(c, id, await serviceTasks(c, id));
 			if (!current?.imageRef)
 				throw new Failure(
 					"conflict",
@@ -581,7 +665,7 @@ export const serviceOps = router()
 				.where(
 					and(eq(deployment.id, id), eq(deployment.status, current.status)),
 				)
-				.returning();
+				.returning(deploymentColumns);
 			if (!row)
 				throw new Failure(
 					"conflict",
@@ -617,60 +701,7 @@ export const serviceOps = router()
 			responses: { 200: json(z.array(EffectiveVar), "Variables"), ...errors },
 		}),
 		async (c) => {
-			const actor = requireActor(c);
-			const resource = c.get("resource") as Resource;
-			const chain: Record<z.infer<typeof EnvVarScope>, [string, Resource]> = {
-				organization: [
-					resource.organizationId,
-					{ type: "organization", organizationId: resource.organizationId },
-				],
-				project: [
-					resource.projectId ?? "",
-					{
-						...resource,
-						type: "project",
-						environmentId: undefined,
-						serviceId: undefined,
-					},
-				],
-				environment: [
-					resource.environmentId ?? "",
-					{ ...resource, type: "environment", serviceId: undefined },
-				],
-				service: [resource.serviceId ?? "", resource],
-			};
-			const rows = await c.var.deps.db
-				.select()
-				.from(envVar)
-				.where(
-					or(
-						...envVarScopes.map((s) =>
-							and(eq(envVar.scope, s), eq(envVar.scopeId, chain[s][0])),
-						),
-					),
-				);
-			const rank = (s: z.infer<typeof EnvVarScope>) => envVarScopes.indexOf(s);
-			rows.sort(
-				(a, b) => a.key.localeCompare(b.key) || rank(a.scope) - rank(b.scope),
-			);
-			const out = await Promise.all(
-				rows.map(async ({ valueEncrypted, ...r }) => {
-					// Managed secret values come only from `POST /secrets/{id}/reveal`, which is audited.
-					const reveal =
-						!r.secretId &&
-						(!r.isSecret || actorCan(actor, "read:secrets", chain[r.scope][1]));
-					return {
-						...r,
-						value: reveal
-							? await decrypt(c.var.deps.masterKey, valueEncrypted)
-							: null,
-						overridden: rows.some(
-							(o) => o.key === r.key && rank(o.scope) > rank(r.scope),
-						),
-					};
-				}),
-			);
-			return c.json(out, 200);
+			return c.json(await effectiveVars(c), 200);
 		},
 	)
 	.openapi(

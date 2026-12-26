@@ -152,7 +152,7 @@ function ServicesPanel({ query }: { query: Answer<Overview> }) {
 							/>
 						))}
 					</div>
-					<dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
+					<dl className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-x-6 gap-y-2">
 						{ORDER.filter((s) => s !== "unknown" || counts[s]).map((s) => (
 							<div key={s} className="flex items-center gap-2 text-sm">
 								<span

@@ -606,6 +606,15 @@ export const DatabaseAccessList = z.object({
 });
 export type DatabaseAccessList = z.infer<typeof DatabaseAccessList>;
 
+/** Who a service in the same environment connects as; the password goes only by its variable. */
+export const DatabaseLogin = z.object({
+	user: z.string(),
+	database: z.string(),
+	/** The variable that holds the password. */
+	passwordKey: z.string(),
+});
+export type DatabaseLogin = z.infer<typeof DatabaseLogin>;
+
 export const DatabaseUpgradeInput = z.object({
 	version: z
 		.string()

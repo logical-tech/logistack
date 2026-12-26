@@ -65,7 +65,7 @@ const MULTI_DATABASE = new Set<DatabaseEngine>([
 	"mariadb",
 ]);
 
-const ENV_KEYS = [
+export const ENV_KEYS = [
 	"POSTGRES_USER",
 	"POSTGRES_PASSWORD",
 	"POSTGRES_DB",
@@ -109,7 +109,10 @@ export const LOGIN: Partial<
 	}),
 	mariadb: (env) => ({
 		user: "root",
-		passwordKey: "MARIADB_ROOT_PASSWORD",
+		passwordKey:
+			!env.MARIADB_ROOT_PASSWORD && env.MYSQL_ROOT_PASSWORD
+				? "MYSQL_ROOT_PASSWORD"
+				: "MARIADB_ROOT_PASSWORD",
 		password: env.MARIADB_ROOT_PASSWORD || env.MYSQL_ROOT_PASSWORD,
 		database: env.MARIADB_DATABASE || env.MYSQL_DATABASE || "",
 	}),

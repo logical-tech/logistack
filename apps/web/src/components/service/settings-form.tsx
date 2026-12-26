@@ -54,17 +54,18 @@ import {
 import type { ProjectId } from "@/lib/api/types";
 import { ScalingSection } from "./scaling";
 import { ServiceAlerts } from "./service-alerts";
+import {
+	type Draft,
+	follow,
+	isDirty,
+	openForm,
+	specOf,
+} from "./settings-draft";
 
 type Build = ApplicationSpec["build"];
-const PIN = "node.hostname==";
 
 /** Numbers typed into a field; an empty field means "not set". */
 const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
-const lines = (v: string) =>
-	v
-		.split("\n")
-		.map((l) => l.trim())
-		.filter(Boolean);
 
 function Section({
 	title,
@@ -464,6 +465,8 @@ function DangerZone({
 										navigate({
 											to: "/projects/$projectId",
 											params: { projectId },
+											// The unsaved edits went with the service.
+											ignoreBlocker: true,
 										});
 									},
 									onError: (e) =>
@@ -480,27 +483,6 @@ function DangerZone({
 	);
 }
 
-/** The form's state. Command and constraints stay as typed text until they are saved. */
-type Draft = {
-	name: string;
-	spec: ServiceSpec;
-	command: string;
-	constraints: string;
-	pin: string;
-};
-
-function draftOf(o: ServiceOverview): Draft {
-	const app = o.spec.kind === "application" ? o.spec : null;
-	return {
-		name: o.name,
-		spec: o.spec,
-		command: app?.command?.join("\n") ?? "",
-		constraints:
-			app?.placement.filter((p) => !p.startsWith(PIN)).join("\n") ?? "",
-		pin: app?.placement.find((p) => p.startsWith(PIN))?.slice(PIN.length) ?? "",
-	};
-}
-
 export function SettingsForm({
 	service: o,
 	projectId,
@@ -509,26 +491,21 @@ export function SettingsForm({
 	projectId: ProjectId;
 }) {
 	const { data: nodes = [] } = useQuery(nodesQuery);
-	const [draft, setDraft] = useState(() => draftOf(o));
-	const { name, spec, command, constraints, pin } = draft;
-	const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
+	const [form, setForm] = useState(() => openForm(o));
+	// The service is read again every few seconds: our own save, or a change made elsewhere.
+	const current = follow(form, o);
+	if (current !== form) setForm(current);
+	const { name, spec, command, constraints, pin } = current.draft;
+	const set = (patch: Partial<Draft>) =>
+		setForm((f) => ({ ...f, draft: { ...f.draft, ...patch } }));
 	const setSpec = (fn: (s: ServiceSpec) => ServiceSpec) =>
-		setDraft((d) => ({ ...d, spec: fn(d.spec) }));
+		setForm((f) => ({ ...f, draft: { ...f.draft, spec: fn(f.draft.spec) } }));
 	const app = spec.kind === "application" ? spec : null;
 
-	const next = (): ServiceSpec =>
-		spec.kind === "application"
-			? {
-					...spec,
-					command: lines(command).length ? lines(command) : undefined,
-					placement: [...(pin ? [`${PIN}${pin}`] : []), ...lines(constraints)],
-				}
-			: spec;
-	const parsed = ServiceSpec.safeParse(next());
+	const parsed = ServiceSpec.safeParse(specOf(current.draft));
 	const issues = parsed.success ? [] : parsed.error.issues;
 	const issue = issues[0];
-	const dirty =
-		name.trim() !== o.name || JSON.stringify(next()) !== JSON.stringify(o.spec);
+	const dirty = isDirty(current);
 
 	const save = useServiceMutation(o.id, () =>
 		api.serviceOps.update(o.id, {
@@ -804,12 +781,16 @@ export function SettingsForm({
 					>
 						{issue
 							? `${issue.path.join(".") || "Settings"}: ${issue.message}`
-							: "Unsaved changes"}
+							: !current.clashes
+								? "Unsaved changes"
+								: current.clashes.length
+									? `Also changed elsewhere while you were editing: ${current.clashes.join(", ")}. Save uses your values, Discard the new ones.`
+									: "The saved settings changed while you were editing. They are in the form now, next to your edits."}
 					</p>
 					<Button
 						variant="ghost"
 						disabled={save.isPending}
-						onClick={() => setDraft(draftOf(o))}
+						onClick={() => setForm(openForm(o))}
 					>
 						Discard
 					</Button>

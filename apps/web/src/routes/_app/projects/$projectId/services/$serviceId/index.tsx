@@ -1,10 +1,10 @@
 import type { DatabaseEngine } from "@logistack/contracts";
+import { connectionUri, DATABASE_PORTS } from "@logistack/core/db-access";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, GitCommitHorizontal, Globe, Plus } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
-import { internalConnection } from "@/components/database/connect-uri";
 import { Panel } from "@/components/panel";
 import { AddDomainDialog } from "@/components/service/add-domain-dialog";
 import {
@@ -13,9 +13,9 @@ import {
 	StatusLabel,
 } from "@/components/status";
 import { Button } from "@/components/ui/button";
+import { loginQuery } from "@/lib/api/database-ops";
 import { domainsQuery } from "@/lib/api/networking";
 import {
-	envVarsQuery,
 	overviewQuery,
 	runningInstead,
 	type ServiceOverview,
@@ -275,15 +275,29 @@ function Connect({
 	engine: DatabaseEngine;
 	projectId: ProjectId;
 }) {
-	const { data: vars, isError } = useQuery(envVarsQuery(o.id));
+	const { data: login, isError } = useQuery(loginQuery(o.id));
 	if (isError) return null;
-	const { uri, passwordKey } = internalConnection(engine, o.slug, vars ?? []);
+	const passwordKey = login?.passwordKey;
+	const port = DATABASE_PORTS[engine];
+	const uri = !login
+		? ""
+		: engine === "libsql"
+			? `http://${o.slug}:${port}` // libsql:// means TLS, which it has none of
+			: connectionUri({
+					engine,
+					host: o.slug,
+					port,
+					user: login.user,
+					password: login.passwordKey,
+					database: login.database,
+					tls: false,
+				});
 	return (
 		<Panel title="Connect" id="connect">
 			<div className="grid gap-3 px-4 py-4">
 				<div className="flex min-w-0 items-start gap-1">
 					<code className="min-w-0 font-mono text-[13px] wrap-anywhere">
-						{vars ? uri : "\u00a0"}
+						{uri || "\u00a0"}
 					</code>
 					<CopyButton
 						value={uri}
