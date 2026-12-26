@@ -196,6 +196,18 @@ export function shellPolicy(indexHtml: string): string {
 }
 
 /**
+ * The API answers worth compressing: large lists of names, counts and published text. Add a route
+ * only when its answer never carries what a person typed in as a value, such as a variable or a spec.
+ */
+const COMPRESSED = [
+	"/api/openapi.json",
+	"/api/projects",
+	"/api/work/projects",
+	"/api/templates",
+	"/api/instance/update",
+];
+
+/**
  * Builds the HTTP app over injected dependencies (real ones in index.ts, containers in tests).
  * `actor` replaces authentication for in-process callers (scripts): every request runs as it.
  */
@@ -219,8 +231,7 @@ export function createApp(deps: Deps, opts: { actor?: Actor } = {}) {
 		await next();
 	});
 	app.use(requestLogger);
-	// JSON only: an event stream must not wait in a compressor.
-	app.use("/api/*", compress({ contentTypeFilter: /^application\/json\b/ }));
+	app.on("GET", COMPRESSED, compress());
 	// Bun.serve allows object-sized bodies for storage uploads and database restores; everything else keeps the old ceiling.
 	const limited = bodyLimit({
 		maxSize: 128 * 1024 * 1024,
