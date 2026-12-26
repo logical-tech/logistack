@@ -392,6 +392,25 @@ async function readBackup(
 	return d.decrypt(body);
 }
 
+/** Reads the whole stored object and fails when it is not the one the backup wrote. */
+async function checkStored(
+	dest: BackupDestination,
+	src: Run & { objectKey: string },
+	onBytes: (n: number) => void,
+) {
+	const hash = new Bun.CryptoHasher("sha256");
+	let bytes = 0;
+	for await (const chunk of dest.download(src.objectKey)) {
+		hash.update(chunk);
+		bytes += chunk.byteLength;
+		onBytes(bytes);
+	}
+	if (src.checksum && src.checksum !== `sha256:${hash.digest("hex")}`)
+		throw new Error(
+			"the stored backup is damaged: its checksum does not match. Nothing was changed.",
+		);
+}
+
 function stamp(d: Date) {
 	return d.toISOString().replace(/[:.]/g, "-");
 }
@@ -616,6 +635,7 @@ async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	if (!target) throw new Error("the target service is gone");
 
 	if (policy.target === "database") {
+		await checkStored(dest, src, (b) => tick("checking", b));
 		tick("waiting for the database", 0, true);
 		const t = await waitForTask(ctx, target.id, 10 * 60_000);
 		const engine = engineOf(target);

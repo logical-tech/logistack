@@ -68,11 +68,14 @@ export function dumpScript(engine: DatabaseEngine): string {
 	}
 }
 
-/** Reads a dump on stdin into the service's own database, replacing what it holds. */
+/**
+ * Reads a dump on stdin into the service's own database, replacing what it holds. Postgres does it
+ * in one transaction, so a bad dump leaves the live data as it was.
+ */
 export function restoreScript(engine: DatabaseEngine): string {
 	switch (engine) {
 		case "postgres":
-			return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --clean --if-exists -U ${pgUser} -d ${pgDb}`;
+			return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --single-transaction --clean --if-exists -U ${pgUser} -d ${pgDb}`;
 		case "mysql":
 			return `set -e\n${myCnf("MYSQL_ROOT_PASSWORD")}\nmysql --defaults-extra-file="$cnf"`;
 		case "mariadb":

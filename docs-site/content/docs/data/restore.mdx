@@ -40,7 +40,7 @@ In **Restore into**, pick one:
 
 - **A new service beside it** (marked **Safe**) for a database: same engine, version and credentials as the original, in the same environment. LogiStack deploys it, then restores into it. Enter its **Service name**; the default is `<service>-restore-<date>`, such as `postgres-restore-06-nov`.
 - **A new volume** for a volume backup: restored into a fresh volume next to the current one. Enter a **Name for the copy**.
-- **Overwrite &lt;service&gt;**: for a database, objects are dropped and recreated from the dump. For a volume, the volume is emptied and filled from the archive. Anything written since the backup is lost.
+- **Overwrite &lt;service&gt;**: for a database, objects are dropped and recreated from the dump, after the stored file passes its checksum. PostgreSQL restores in one transaction, so a dump that fails leaves your data as it was. For a volume, the volume is emptied and filled from the archive. Anything written since the backup is lost.
 
 </Step>
 <Step>

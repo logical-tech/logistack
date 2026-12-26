@@ -71,7 +71,9 @@ test("dump, restore and upgrade tools never get a password as an argument", () =
 		expect(argv).not.toContain("hunter2");
 	}
 	expect(argvOf(dumpScript("postgres"))).toContain("pg_dump -Fc -U app -d app");
-	expect(argvOf(restoreScript("postgres"))).toContain("--clean --if-exists");
+	expect(argvOf(restoreScript("postgres"))).toContain(
+		"--single-transaction --clean --if-exists",
+	);
 	expect(argvOf(restoreScript("mongo"))).toContain("--drop");
 	for (const engine of ["redis", "libsql"] as const)
 		expect(() => restoreScript(engine)).toThrow("restore the volume instead");

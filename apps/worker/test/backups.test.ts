@@ -5,6 +5,7 @@ import { backupSchedulerId } from "@logistack/contracts";
 import { encrypt } from "@logistack/core";
 import {
 	backupPolicy,
+	backupRun,
 	instanceSettings,
 	mount,
 	node,
@@ -252,6 +253,37 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			error: "this backup is encrypted but its policy has no key",
 		});
 		expect(await sql(orders, "select count(*) from orders")).toBe("10");
+	}, 60_000);
+
+	test.concurrent("a damaged dump leaves the live data as it was", async () => {
+		const orders = await database();
+		const policy = await addPolicy(orders);
+		const done = await run(policy);
+		await sql(orders, "update orders set total = 0");
+		const bytes = await stored(done.objectKey);
+		const dest = await openDestination(t.ctx, destinationId);
+		await dest.upload(
+			done.objectKey ?? "",
+			new Blob([bytes.slice(0, bytes.length - 2000)]).stream(),
+			{},
+		);
+		const restore = () => run(policy, "restore", { sourceRunId: done.id });
+		expect(await restore()).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("checksum does not match"),
+		});
+		expect(await sql(orders, COUNT)).toBe("1000|0");
+
+		// Written damaged in the first place, so the checksum agrees.
+		await t.db
+			.update(backupRun)
+			.set({ checksum: null })
+			.where(eq(backupRun.id, done.id));
+		expect(await restore()).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("pg_restore"),
+		});
+		expect(await sql(orders, COUNT)).toBe("1000|0");
 	}, 60_000);
 
 	const engines = {
