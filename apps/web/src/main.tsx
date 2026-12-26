@@ -17,8 +17,10 @@ import { routeTree } from "./routeTree.gen";
 
 // The organization's two-factor deadline passed mid-session: every API call now fails the same way.
 function onApiError(err: unknown) {
-	void sessionEnded(queryClient, err).then((ended) => {
-		if (ended) void router.invalidate(); // the app shell sends them to sign in
+	void sessionEnded(queryClient, err).then(async (ended) => {
+		if (!ended) return;
+		await router.invalidate(); // the app shell sends them to sign in
+		queryClient.removeQueries({ type: "inactive" }); // the next person must not see this one's data
 	});
 	if (!isTwoFactorRequired(err)) return;
 	void queryClient.invalidateQueries({ queryKey: ["me"] });

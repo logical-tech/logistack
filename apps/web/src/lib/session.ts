@@ -31,6 +31,7 @@ export function useSignOut() {
 	return async (redirect?: string) => {
 		await auth.signOut();
 		await navigate({ to: "/sign-in", search: { redirect } });
-		queryClient.clear();
+		// Only what the sign-in page does not use: it is loading its own data by now.
+		queryClient.removeQueries({ type: "inactive" });
 	};
 }
