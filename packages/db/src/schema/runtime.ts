@@ -91,6 +91,9 @@ export const deployment = pgTable(
 	},
 	(t) => [
 		index("deployment_service_created_idx").on(t.serviceId, t.createdAt.desc()),
+		// Newest deployments across every service. Ascending on purpose: drizzle writes `.desc()` as
+		// DESC NULLS LAST, which Postgres can't use for a plain ORDER BY created_at DESC.
+		index("deployment_created_idx").on(t.createdAt),
 	],
 );
 

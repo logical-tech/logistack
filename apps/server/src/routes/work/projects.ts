@@ -103,8 +103,16 @@ export const projectRoutes = router()
 			const projects = await readableProjects(c);
 			if (projects.length === 0) return c.json([], 200);
 			const ids = projects.map((p) => p.id);
-			const wps = new Map<string, string>();
-			for (const id of ids) wps.set(id, (await ensureWorkProject(db, id)).key);
+			const wps = new Map(
+				(
+					await db
+						.select({ id: workProject.projectId, key: workProject.key })
+						.from(workProject)
+						.where(inArray(workProject.projectId, ids))
+				).map((w) => [w.id, w.key]),
+			);
+			for (const id of ids)
+				if (!wps.has(id)) wps.set(id, (await ensureWorkProject(db, id)).key);
 			const today = localDate(new Date());
 			const monday = startOfWeek(today);
 			const [folders, counts, withServices, health] = await Promise.all([
