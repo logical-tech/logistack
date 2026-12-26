@@ -210,6 +210,9 @@ export function createDockerClient(opts: DockerClientOptions = {}) {
 
 		tasks: {
 			list: (filters?: Filters) => get<Task[]>("/tasks", { filters }),
+			/** Served through the manager whatever node the task ran on, also after it stopped. */
+			logs: (taskId: string, o: LogOptions = {}) =>
+				logs(`/tasks/${id(taskId)}/logs`, o),
 		},
 
 		containers: {

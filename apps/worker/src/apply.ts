@@ -623,3 +623,52 @@ export async function waitForRollout(
 		await Bun.sleep(1_000);
 	}
 }
+
+type FailedTask = Pick<Task, "ID" | "Status" | "Spec">;
+
+/** Pure: why the newest failed task of a deployment stopped, in words. */
+export function crashReason(tasks: FailedTask[], deploymentId: string) {
+	const task = tasks
+		.filter(
+			(t) =>
+				["failed", "rejected"].includes(t.Status.State) &&
+				t.Spec.ContainerSpec.Labels?.["logistack.deployment"] === deploymentId,
+		)
+		.sort((a, b) => b.Status.Timestamp.localeCompare(a.Status.Timestamp))[0];
+	if (!task) return;
+	const err = task.Status.Err ?? "";
+	const code = task.Status.ContainerStatus?.ExitCode;
+	const reason = err.includes("unhealthy container")
+		? "the health check failed"
+		: code
+			? `the container exited with code ${code}`
+			: err || task.Status.Message;
+	return { taskId: task.ID, reason };
+}
+
+/** Swarm only says that a rollout failed: what happened to its container, and the last lines it wrote. */
+export async function crashOf(
+	ctx: Pick<Ctx, "docker">,
+	name: string,
+	deploymentId: string,
+): Promise<{ reason: string; output: string[] } | undefined> {
+	try {
+		const crash = crashReason(
+			await ctx.docker.tasks.list({ service: [name] }),
+			deploymentId,
+		);
+		if (!crash) return;
+		let text = "";
+		const dec = new TextDecoder();
+		try {
+			for await (const f of await ctx.docker.tasks.logs(crash.taskId, {
+				tail: 20,
+				signal: AbortSignal.timeout(5_000),
+			}))
+				text += dec.decode(f.data, { stream: true });
+		} catch {} // No output is still a reason.
+		return { reason: crash.reason, output: text.split("\n").filter(Boolean) };
+	} catch {
+		return;
+	}
+}
