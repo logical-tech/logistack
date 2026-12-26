@@ -1,14 +1,21 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useOpenTask } from "./open-task";
 
-/** The task body brings the rich text editor, so it stays out of the app shell's first load. */
-const loadBody = () => import("./task-sheet");
-const TaskSheetBody = lazy(async () => ({
-	default: (await loadBody()).TaskSheetBody,
-}));
+/**
+ * The task body brings the rich text editor, so it stays out of the app shell's first load. A query
+ * and not `lazy`, which throws through the whole app when the file does not arrive and never retries.
+ */
+const bodyQuery = {
+	queryKey: ["task-sheet-body"],
+	queryFn: () => import("./task-sheet"),
+	staleTime: Number.POSITIVE_INFINITY,
+	gcTime: Number.POSITIVE_INFINITY,
+};
 
 /** Mounted once in the app layout; shows the sheet while `?task=` is in the URL. */
 export function TaskSheetHost() {
@@ -22,10 +29,11 @@ export function TaskSheetHost() {
 		if (taskId) setShown(taskId);
 	}, [taskId]);
 	// Fetched once the page has settled, so opening a task never waits for it.
+	const queryClient = useQueryClient();
 	useEffect(() => {
-		const t = setTimeout(() => void loadBody().catch(() => {}), 2000);
+		const t = setTimeout(() => void queryClient.prefetchQuery(bodyQuery), 2000);
 		return () => clearTimeout(t);
-	}, []);
+	}, [queryClient]);
 	return (
 		<Sheet open={!!taskId} onOpenChange={(o) => !o && openTask(null)}>
 			<SheetContent
@@ -35,22 +43,45 @@ export function TaskSheetHost() {
 				aria-describedby={undefined}
 			>
 				{shown && (
-					<Suspense
-						fallback={
-							<TaskSkeleton>
-								<SheetTitle className="sr-only">Loading task</SheetTitle>
-							</TaskSkeleton>
-						}
-					>
-						<TaskSheetBody
-							key={shown}
-							taskId={shown}
-							onClose={() => openTask(null)}
-						/>
-					</Suspense>
+					<SheetBody
+						key={shown}
+						taskId={shown}
+						onClose={() => openTask(null)}
+					/>
 				)}
 			</SheetContent>
 		</Sheet>
+	);
+}
+
+function SheetBody(props: { taskId: string; onClose: () => void }) {
+	const body = useQuery(bodyQuery);
+	if (body.data) return <body.data.TaskSheetBody {...props} />;
+	if (!body.isError)
+		return (
+			<TaskSkeleton>
+				<SheetTitle className="sr-only">Loading task</SheetTitle>
+			</TaskSkeleton>
+		);
+	return (
+		<div className="grid gap-4 p-6">
+			<div role="alert" className="grid gap-1.5">
+				<SheetTitle>Couldn't open this task</SheetTitle>
+				<p className="text-sm text-muted-foreground">
+					Part of the dashboard didn't load. Check your connection, or reload
+					the page if LogiStack was just updated.
+				</p>
+			</div>
+			<div className="flex flex-wrap gap-2">
+				<Button onClick={() => window.location.reload()}>Reload page</Button>
+				<Button variant="outline" onClick={() => void body.refetch()}>
+					Try again
+				</Button>
+				<Button variant="ghost" onClick={props.onClose}>
+					Close
+				</Button>
+			</div>
+		</div>
 	);
 }
 
