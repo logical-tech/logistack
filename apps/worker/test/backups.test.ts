@@ -6,6 +6,7 @@ import { encrypt } from "@logistack/core";
 import {
 	backupPolicy,
 	backupRun,
+	envVar,
 	instanceSettings,
 	mount,
 	node,
@@ -25,6 +26,7 @@ import {
 	syncPatchWindow,
 } from "../src/schedulers.ts";
 import { createScheduleRunner } from "../src/schedules.ts";
+import { copyServiceEnv } from "../src/secrets.ts";
 import {
 	addPostgres,
 	BUSYBOX,
@@ -205,13 +207,41 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		expect(restored).toMatchObject({ status: "succeeded", error: null });
 		expect(await sql(orders, COUNT)).toBe("1000|1001000");
 
-		const copy = await addPostgres(t, "17-alpine");
+		const spec = {
+			...{ kind: "database" as const, engine: "postgres" as const },
+			version: pinnedVersion("postgres", "17-alpine"),
+			...{ credentialsRef: "test", resources: {} },
+		};
+		const copy = await t.addService(spec);
+		await copyServiceEnv(t.ctx, orders, copy, null);
+		expect(await t.deploy(copy)).toMatchObject({ status: "healthy" });
 		await sql(orders, "delete from orders where id > 500");
 		await run(policy, "restore", {
 			...{ sourceRunId: done.id, targetServiceId: copy },
 		});
 		expect(await sql(copy, COUNT)).toBe("1000|1001000");
 		expect(await sql(orders, "select count(*) from orders")).toBe("500");
+
+		// A new service that cannot be deployed ends the restore, with the reason.
+		const stuck = await t.addService(spec);
+		await t.db
+			.insert(envVar)
+			.values(
+				(
+					await t.db.select().from(envVar).where(eq(envVar.scopeId, orders))
+				).map(({ id: _, ...v }) => ({ ...v, scopeId: stuck })),
+			);
+		expect(await t.deploy(stuck)).toMatchObject({ status: "failed" });
+		expect(
+			await run(policy, "restore", {
+				...{ sourceRunId: done.id, targetServiceId: stuck },
+			}),
+		).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining(
+				"POSTGRES_PASSWORD references a secret this service cannot use",
+			),
+		});
 
 		await t.db
 			.update(backupPolicy)
@@ -277,6 +307,13 @@ describe.skipIf(!hasSwarm)("backups", () => {
 	}, 60_000);
 
 	const engines = {
+		mysql: {
+			version: pinnedVersion("mysql", "8.4"),
+			env: { MYSQL_ROOT_PASSWORD: "root-secret" },
+			add: `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "create database if not exists shop; drop table if exists shop.orders; set cte_max_recursion_depth = 500; create table shop.orders as with recursive s(id) as (select 1 union all select id + 1 from s where id < 500) select id from s"`,
+			wipe: `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "truncate shop.orders"`,
+			count: `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "select count(*) from shop.orders"`,
+		},
 		mariadb: {
 			version: pinnedVersion("mariadb", "11"),
 			env: { MARIADB_ROOT_PASSWORD: "root-secret" },
@@ -297,19 +334,20 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			count: mongosh("print(db.orders.countDocuments())"),
 		},
 	} as const;
-	test.concurrent.each(["mariadb", "mongo"] as const)(
-		"a %s dump is proved elsewhere and restored in place",
+	test.concurrent.each(["mysql", "mariadb", "mongo"] as const)(
+		"a %s dump is proved elsewhere, restored in place and in a new service",
 		async (engine) => {
 			const e = engines[engine];
-			const serviceId = await t.addService({
-				...{ kind: "database", engine, version: e.version },
+			const spec = {
+				...{ kind: "database" as const, engine, version: e.version },
 				...{ credentialsRef: "test", resources: {} },
-			});
+			};
+			const serviceId = await t.addService(spec);
 			for (const [key, value] of Object.entries(e.env))
-				await t.setEnv(serviceId, key, value);
+				await t.setEnv(serviceId, key, value, { isSecret: true });
 			expect(await t.deploy(serviceId)).toMatchObject({ status: "healthy" });
-			const sh = async (script: string) =>
-				docker("exec", await containerOf(t, serviceId), "sh", "-c", script);
+			const sh = async (script: string, of = serviceId) =>
+				docker("exec", await containerOf(t, of), "sh", "-c", script);
 			// Mongo answers its health check while its first start is still about to restart it.
 			await until("the data", () =>
 				sh(e.add).then(
@@ -328,6 +366,16 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				await run(policy, "restore", { sourceRunId: done.id }),
 			).toMatchObject({ status: "succeeded", error: null });
 			expect(await sh(e.count)).toBe("500");
+
+			const copy = await t.addService(spec);
+			await copyServiceEnv(t.ctx, serviceId, copy, null);
+			expect(await t.deploy(copy)).toMatchObject({ status: "healthy" });
+			expect(
+				await run(policy, "restore", {
+					...{ sourceRunId: done.id, targetServiceId: copy },
+				}),
+			).toMatchObject({ status: "succeeded", error: null });
+			expect(await sh(e.count, copy)).toBe("500");
 		},
 		90_000,
 	);

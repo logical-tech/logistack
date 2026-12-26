@@ -11,6 +11,7 @@ import {
 	decrypt,
 	dockerName,
 	dumpScript,
+	isTerminal,
 	newId,
 	restoreScript,
 } from "@logistack/core";
@@ -18,6 +19,7 @@ import {
 	adoptedVolume,
 	backupPolicy,
 	backupRun,
+	deployment,
 	environment,
 	node,
 	project,
@@ -134,11 +136,29 @@ export async function locateTask(
 	return t?.NodeID ? { nodeId: t.NodeID, taskId: t.ID } : undefined;
 }
 
-async function waitForTask(ctx: Ctx, serviceId: string, timeoutMs: number) {
+/** `created`: the service was made for this restore, so a failed deployment ends the wait. */
+async function waitForTask(
+	ctx: Ctx,
+	serviceId: string,
+	timeoutMs: number,
+	created: boolean,
+) {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		const t = await locateTask(ctx, serviceId);
 		if (t) return t;
+		if (created) {
+			const [d] = await ctx.db
+				.select({ status: deployment.status, error: deployment.error })
+				.from(deployment)
+				.where(eq(deployment.serviceId, serviceId))
+				.orderBy(desc(deployment.createdAt))
+				.limit(1);
+			if (d && d.status !== "healthy" && isTerminal(d.status))
+				throw new Error(
+					`the new database was not deployed: ${d.error ?? d.status}`,
+				);
+		}
 		if (Date.now() > deadline)
 			throw new Error(
 				`service ${serviceId} has no running task after ${timeoutMs / 1000}s`,
@@ -644,7 +664,12 @@ async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	if (policy.target === "database") {
 		await checkStored(dest, src, (b) => tick("checking", b));
 		tick("waiting for the database", 0, true);
-		const t = await waitForTask(ctx, target.id, 10 * 60_000);
+		const t = await waitForTask(
+			ctx,
+			target.id,
+			10 * 60_000,
+			target.id !== policy.serviceId,
+		);
 		const engine = engineOf(target);
 		await script(
 			ctx,

@@ -162,6 +162,56 @@ export async function createSecret(
 	return row;
 }
 
+/**
+ * Copies service `from`'s variables to service `to`. The secrets of `from` itself are copied with
+ * them, because a service can only use its own secrets and those of the scopes above it.
+ */
+export async function copyServiceEnv(
+	ctx: SecretsCtx,
+	from: string,
+	to: string,
+	userId: string | null,
+) {
+	const copies = new Map<string, string>();
+	const own = await ctx.db
+		.select()
+		.from(secret)
+		.where(and(eq(secret.scope, "service"), eq(secret.scopeId, from)));
+	for (const s of own) {
+		const { id, createdAt: _c, updatedAt: _u, ...cols } = s;
+		const [copy] = s.providerId
+			? await ctx.db
+					.insert(secret)
+					.values({
+						...cols,
+						scopeId: to,
+						createdBy: userId,
+						updatedBy: userId,
+					})
+					.returning()
+			: [
+					await createSecret(
+						ctx,
+						{ ...cols, scopeId: to, value: await readSecretValue(ctx, s) },
+						userId,
+					),
+				];
+		if (copy) copies.set(id, copy.id);
+	}
+	const vars = await ctx.db
+		.select()
+		.from(envVar)
+		.where(and(eq(envVar.scope, "service"), eq(envVar.scopeId, from)));
+	if (vars.length)
+		await ctx.db.insert(envVar).values(
+			vars.map(({ id: _id, createdAt: _c, updatedAt: _u, ...v }) => ({
+				...v,
+				scopeId: to,
+				secretId: v.secretId && (copies.get(v.secretId) ?? v.secretId),
+			})),
+		);
+}
+
 /** Adds a version with `value`; the row lock serializes concurrent writers. */
 export async function setSecretValue(
 	ctx: SecretsCtx,

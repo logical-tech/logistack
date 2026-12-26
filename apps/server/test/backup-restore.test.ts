@@ -5,10 +5,12 @@ import {
 	backupPolicy,
 	backupRun,
 	deployment,
+	envVar,
 	mount,
 	node,
 	s3Destination,
 	schedule,
+	secret,
 	service,
 } from "@logistack/db";
 import { and, eq } from "drizzle-orm";
@@ -369,6 +371,13 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		const password = (id: string) =>
 			serviceEnvValues(w.deps, id, ["POSTGRES_PASSWORD"]);
 		expect(await password(copy)).toEqual(await password(orders));
+		// A secret of its own: the worker refuses to deploy a service with another one's.
+		const [own] = await w.db
+			.select({ scopeId: secret.scopeId })
+			.from(envVar)
+			.innerJoin(secret, eq(secret.id, envVar.secretId))
+			.where(eq(envVar.scopeId, copy));
+		expect(own).toEqual({ scopeId: copy });
 		expect(
 			await w.db
 				.select()
