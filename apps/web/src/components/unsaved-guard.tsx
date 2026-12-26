@@ -3,12 +3,12 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 
 /** The search params that switch a page to another editor; any other opens over the draft. */
 const editorOf = (search: object) => {
-	const { env, tab } = search as { env?: string; tab?: string };
-	return `${env} ${tab}`;
+	const { env, tab, scaling } = search as Record<string, string | undefined>;
+	return `${env} ${tab} ${scaling}`;
 };
 
 /** Signing out was already a choice, so it never asks. */
-const leavesEditor: ShouldBlockFn = ({ current, next }) =>
+export const leavesEditor: ShouldBlockFn = ({ current, next }) =>
 	next.pathname !== "/sign-in" &&
 	(current.pathname !== next.pathname ||
 		editorOf(current.search) !== editorOf(next.search));
