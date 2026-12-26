@@ -7,7 +7,7 @@ import { TopBar } from "@/components/shell/top-bar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useSurfaces, WorkSidebar } from "@/components/work/shell/work-nav";
 import { WorkShortcuts } from "@/components/work/shortcuts";
-import { TaskSheetHost } from "@/components/work/task-sheet/task-sheet";
+import { TaskSheetHost } from "@/components/work/task-sheet/task-sheet-host";
 import { meQuery } from "@/lib/api/access";
 import { instanceStatusQuery } from "@/lib/api/instance";
 import { useLiveHostSamples } from "@/lib/api/monitoring";

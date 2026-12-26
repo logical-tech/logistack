@@ -6,7 +6,7 @@
  */
 import type { PmDoc, WorkTask } from "@logistack/contracts";
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import type { Editor } from "@tiptap/react";
 import {
 	Archive,
@@ -43,13 +43,7 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-	Sheet,
-	SheetContent,
-	SheetDescription,
-	SheetTitle,
-} from "@/components/ui/sheet";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { ApiError, api } from "@/lib/api";
 import { useMe } from "@/lib/api/access";
 import {
@@ -84,37 +78,7 @@ import {
 	Subtasks,
 	useUploadFiles,
 } from "./sections";
-
-/** Mounted once in the app layout; shows the sheet while `?task=` is in the URL. */
-export function TaskSheetHost() {
-	const taskId = useRouterState({
-		select: (s) => (s.location.search as { task?: string }).task,
-	});
-	const openTask = useOpenTask();
-	// Keep the last task on screen while the sheet animates out.
-	const [shown, setShown] = useState(taskId);
-	useEffect(() => {
-		if (taskId) setShown(taskId);
-	}, [taskId]);
-	return (
-		<Sheet open={!!taskId} onOpenChange={(o) => !o && openTask(null)}>
-			<SheetContent
-				side="right"
-				showCloseButton={false}
-				className="w-full gap-0 p-0 outline-none data-[side=right]:w-full data-[side=right]:sm:max-w-[720px] motion-reduce:animate-none"
-				aria-describedby={undefined}
-			>
-				{shown && (
-					<TaskSheetBody
-						key={shown}
-						taskId={shown}
-						onClose={() => openTask(null)}
-					/>
-				)}
-			</SheetContent>
-		</Sheet>
-	);
-}
+import { TaskSkeleton } from "./task-sheet-host";
 
 type Layout = "sheet" | "page";
 
@@ -177,7 +141,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
 	);
 }
 
-function TaskSheetBody({
+export function TaskSheetBody({
 	taskId,
 	onClose,
 	layout = "sheet",
@@ -211,15 +175,11 @@ function TaskSheetBody({
 		);
 	if (!task || !project)
 		return (
-			<div className="grid gap-4 p-6">
+			<TaskSkeleton>
 				<A11yTitle layout={layout}>
 					<h2 className="sr-only">Loading task</h2>
 				</A11yTitle>
-				<Skeleton className="h-5 w-48" />
-				<Skeleton className="h-8 w-3/4" />
-				<Skeleton className="h-48" />
-				<Skeleton className="h-32" />
-			</div>
+			</TaskSkeleton>
 		);
 	return (
 		<TaskSheet
