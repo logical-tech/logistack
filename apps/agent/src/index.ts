@@ -270,15 +270,18 @@ async function main() {
 
 	/** One connection attempt; resolves when it closes, with whether the server admitted it. */
 	async function connectOnce(): Promise<
-		{ admitted: true } | { admitted: false; closeCode: number; reason: string }
+		| { admitted: true }
+		| { admitted: false; opened: boolean; closeCode: number; reason: string }
 	> {
 		const swarm = await swarmRole();
 		return new Promise((resolve) => {
 			const ws = new WebSocket(wsUrl, { headers: headers() });
 			let admitted = false;
+			let opened = false;
 			let lastHeard = Date.now();
 			let heartbeat: Timer | undefined;
 			ws.onopen = () => {
+				opened = true;
 				link = new Link(ws);
 				sessions = createSessions(docker, link, cfg.HOST_ROOT);
 				link.send({
@@ -366,12 +369,18 @@ async function main() {
 				if (admitted) {
 					log("warn", "disconnected", { code: ev.code, reason: ev.reason });
 					resolve({ admitted });
-				} else resolve({ admitted, closeCode: ev.code, reason: ev.reason });
+				} else
+					resolve({
+						admitted,
+						opened,
+						closeCode: ev.code,
+						reason: ev.reason,
+					});
 			};
 		});
 	}
 
-	/** A refused upgrade only surfaces as close 1002 "Expected 101"; the same request without upgrade headers shows why. */
+	/** A refused upgrade only surfaces as a close, whose code depends on the Bun version; the same request without upgrade headers shows why. */
 	async function whyRefused(): Promise<ConnectFailure> {
 		try {
 			const res = await fetch(wsUrl.href.replace(/^ws/, "http"), {
@@ -394,10 +403,9 @@ async function main() {
 		attempt = r.admitted ? 0 : attempt + 1;
 		const backoff = backoffMs(attempt);
 		if (!r.admitted) {
-			const failure: ConnectFailure =
-				r.closeCode === 1002
-					? await whyRefused()
-					: { closeCode: r.closeCode, error: r.reason || undefined };
+			const failure: ConnectFailure = r.opened
+				? { closeCode: r.closeCode, error: r.reason || undefined }
+				: await whyRefused();
 			logFailure(failure, attempt, backoff);
 			if (failure.status === 401 && nodeToken) {
 				// Revoked, or a fresh database: enroll again; a revoked node is refused there too.
