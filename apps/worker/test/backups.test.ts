@@ -52,52 +52,10 @@ const COUNT = "select count(*) || '|' || sum(total) from orders";
 const mongosh = (js: string) =>
 	`mongosh --quiet -u root -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin shop --eval '${js}'`;
 
-/** That image declares a volume, which a removed job container leaves behind: collects them. */
-function anonymousVolumes(tag: string) {
-	const events = Bun.spawn(
-		[
-			...["docker", "events", "--filter", "event=create"],
-			...["--filter", "event=mount", "--format", "{{json .}}"],
-		],
-		{ stdout: "pipe", stderr: "ignore" },
-	);
-	const mounts: { volume: string; container: string }[] = [];
-	const ours = new Set<string>();
-	const read = (async () => {
-		let rest = "";
-		for await (const chunk of events.stdout.pipeThrough(
-			new TextDecoderStream(),
-		)) {
-			const lines = (rest + chunk).split("\n");
-			rest = lines.pop() ?? "";
-			for (const line of lines) {
-				const { Type, Actor } = JSON.parse(line);
-				if (Type === "volume" && /^[0-9a-f]{64}$/.test(Actor.ID))
-					mounts.push({
-						volume: Actor.ID,
-						container: Actor.Attributes.container,
-					});
-				if (Actor.Attributes["logistack.test"] === tag) ours.add(Actor.ID);
-			}
-		}
-	})();
-	return async () => {
-		events.kill();
-		await read;
-		for (const m of mounts)
-			if (ours.has(m.container))
-				Bun.spawnSync(["docker", "volume", "rm", m.volume], {
-					stdout: "ignore",
-					stderr: "ignore",
-				});
-	};
-}
-
 describe.skipIf(!hasSwarm)("backups", () => {
 	let t: TestWorker;
 	let agent: Awaited<ReturnType<typeof startAgent>>;
 	let destinationId: string;
-	let removeVolumes: (() => Promise<void>) | undefined;
 	const events: string[] = [];
 
 	const sql = (serviceId: string, query: string) => psql(t, serviceId, query);
@@ -172,7 +130,6 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			swarm: true,
 			env: { LS_BACKUP_TOOLS_IMAGE: PG, LS_SCHEDULE_OUTPUT_LIMIT: "2000" },
 		});
-		removeVolumes = anonymousVolumes(t.tag);
 		const name = `${t.prefix}minio`;
 		docker(
 			...["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::9000"],
@@ -222,7 +179,6 @@ describe.skipIf(!hasSwarm)("backups", () => {
 	afterAll(async () => {
 		await agent?.stop();
 		await t?.stop();
-		await removeVolumes?.();
 	}, 60_000);
 
 	test.concurrent("an encrypted dump restores the data into the database it came from", async () => {
@@ -624,6 +580,12 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				"skipped",
 				"succeeded",
 			]);
+
+			const ran = twice.find((r) => r?.status === "succeeded");
+			// Delivered again after it finished: the script does not run twice.
+			expect(
+				await runner.process({ scheduleId: forbid, runId: ran?.id }),
+			).toMatchObject({ output: ran?.output, finishedAt: ran?.finishedAt });
 
 			const replace = await add("replace", "sleep 20");
 			const first = runner.process({ scheduleId: replace });
