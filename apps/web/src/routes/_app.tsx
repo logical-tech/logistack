@@ -25,16 +25,17 @@ export const Route = createFileRoute("/_app")({
 		task: z.string().startsWith("tsk_").optional().catch(undefined),
 	}),
 	beforeLoad: async ({ context, location }) => {
-		const status =
-			await context.queryClient.ensureQueryData(instanceStatusQuery);
+		const { queryClient } = context;
+		// Asked together: in turn, each would add a round trip before the page asks for its data.
+		const [status, user, me] = await Promise.all([
+			queryClient.ensureQueryData(instanceStatusQuery),
+			queryClient.fetchQuery(sessionQuery),
+			queryClient.ensureQueryData(meQuery).catch(() => undefined),
+		]);
 		if (!status.setupCompleted) throw redirect({ to: "/setup" });
-		const user = await context.queryClient.fetchQuery(sessionQuery);
 		if (!user) {
 			throw redirect({ to: "/sign-in", search: { redirect: location.href } });
 		}
-		const me = await context.queryClient
-			.ensureQueryData(meQuery)
-			.catch(() => undefined);
 		if (me && shouldEnrol(me, location.pathname))
 			throw redirect({ to: ENROL_PATH });
 		const surfaces = (me as { surfaces?: string[] } | undefined)?.surfaces;
