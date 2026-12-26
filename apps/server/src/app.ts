@@ -7,6 +7,7 @@ import { Scalar } from "@scalar/hono-api-reference";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "hono/bun";
+import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { acmeProxy } from "./acme-proxy.ts";
@@ -390,8 +391,23 @@ export function createApp(deps: Deps, opts: { actor?: Actor } = {}) {
 		});
 		// A file when one matches, else the app shell for client-side routes.
 		for (const handler of [
-			serveStatic({ root: web }),
-			serveStatic({ root: web, path: "index.html" }),
+			compress(),
+			serveStatic({
+				root: web,
+				// Vite puts a content hash in every name under /assets, so those never go stale.
+				onFound: (_, c) =>
+					c.header(
+						"cache-control",
+						c.req.path.startsWith("/assets/")
+							? "public, max-age=31536000, immutable"
+							: "no-cache",
+					),
+			}),
+			serveStatic({
+				root: web,
+				path: "index.html",
+				onFound: (_, c) => c.header("cache-control", "no-cache"),
+			}),
 		])
 			app.get("*", (c, next) =>
 				isApi(c.req.path) ? next() : handler(c, next),

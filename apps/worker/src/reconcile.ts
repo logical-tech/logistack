@@ -1,5 +1,5 @@
 import type { CrashLoop, ObservedState } from "@logistack/contracts";
-import { isTerminal, scaledReplicas } from "@logistack/core";
+import { scaledReplicas } from "@logistack/core";
 import {
 	deployment,
 	environment,
@@ -22,7 +22,7 @@ import {
 	type Task,
 	type UpdateState,
 } from "@logistack/docker";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import {
 	desiredSpec,
 	ensureEnvNetwork,
@@ -33,6 +33,7 @@ import {
 import { pausedServices } from "./backups.ts";
 import { log, withLock } from "./bus.ts";
 import { type Ctx, scope } from "./ctx.ts";
+import { terminal } from "./deploy.ts";
 import { loadService, svcName } from "./load.ts";
 import { enqueueDeploy } from "./queues.ts";
 
@@ -117,14 +118,12 @@ const desiredReplicas = (
 
 async function writeStatus(
 	ctx: Ctx,
-	row: typeof service.$inferSelect,
-	organizationId: string,
+	{ service: row, organizationId, autoscale, status: prev }: Row,
 	svc: Service | undefined,
-	scaled: number | undefined,
 ) {
 	const name = svcName(ctx, row.id);
 	const tasks = svc ? await ctx.docker.tasks.list({ service: [name] }) : [];
-	const desired = desiredReplicas(row, scaled);
+	const desired = desiredReplicas(row, scaledReplicas(autoscale));
 	const { observed, running } = observe({
 		exists: !!svc,
 		desired,
@@ -142,10 +141,6 @@ async function writeStatus(
 			error: t.Status.Err ?? null,
 			at: t.Status.Timestamp,
 		}));
-	const [prev] = await ctx.db
-		.select()
-		.from(serviceStatus)
-		.where(eq(serviceStatus.serviceId, row.id));
 	const loop =
 		desired > 0 ? crashLoop(tasks, prev?.crashLoop ?? null, Date.now()) : null;
 	const next = {
@@ -189,31 +184,44 @@ async function writeStatus(
 		);
 }
 
-async function reconcileService(
-	ctx: Ctx,
-	row: typeof service.$inferSelect,
-	organizationId: string,
-	busy: boolean,
-	scaled: number | undefined,
-) {
+type Row = {
+	service: typeof service.$inferSelect;
+	organizationId: string;
+	autoscale: typeof serviceAutoscale.$inferSelect | null;
+	/** What the last pass wrote; only the reconciler writes it. */
+	status: typeof serviceStatus.$inferSelect | null;
+	/** Has a healthy deployment, so the service must exist. */
+	deployed: boolean;
+};
+
+async function reconcileService(ctx: Ctx, r: Row, busy: boolean) {
+	const { service: row, organizationId } = r;
 	const name = svcName(ctx, row.id);
 	let svc = await inspectService(ctx, name);
 	// A deployment in flight owns the service; only observe it.
-	if (!busy) {
-		const [last] = await ctx.db
-			.select()
-			.from(deployment)
-			.where(
-				and(eq(deployment.serviceId, row.id), eq(deployment.status, "healthy")),
-			)
-			.orderBy(desc(deployment.createdAt))
-			.limit(1);
-		if (last) {
-			// Drift repair patches the live spec; only a recreate needs external secrets read.
-			const sc = await loadService(ctx, row.id, {
-				external: svc ? "placeholder" : "resolve",
-			});
-			if (sc && !svc) {
+	if (!busy && r.deployed) {
+		// Loaded only to repair something: it reads and decrypts everything the service uses.
+		const registryAuth = async () =>
+			(
+				await loadService(ctx, row.id, {
+					gitAuth: false,
+					external: "placeholder",
+				})
+			)?.registry?.auth;
+		if (!svc) {
+			const [last] = await ctx.db
+				.select()
+				.from(deployment)
+				.where(
+					and(
+						eq(deployment.serviceId, row.id),
+						eq(deployment.status, "healthy"),
+					),
+				)
+				.orderBy(desc(deployment.createdAt))
+				.limit(1);
+			const sc = await loadService(ctx, row.id, { gitAuth: false });
+			if (last && sc) {
 				await upsertService(
 					ctx,
 					sc.registry?.auth,
@@ -221,66 +229,64 @@ async function reconcileService(
 				);
 				log("warn", "recreated missing service", { serviceId: row.id, name });
 				svc = await inspectService(ctx, name);
-			} else if (sc && svc) {
-				await ensureEnvNetwork(ctx, organizationId, row.environmentId);
-				const kind = row.spec.kind === "database" ? "db" : "service";
-				const labels = {
-					...managedLabels({ resource: row.id, kind, org: organizationId }),
-					...scope(ctx).labels,
-					"logistack.environment": row.environmentId,
-				};
-				const replicas = desiredReplicas(row, scaled);
-				const actual = svc.Spec.Labels ?? {};
-				const labelDrift = Object.entries(labels).some(
-					([k, v]) => actual[k] !== v,
-				);
-				const mode = svc.Spec.Mode;
-				const replicaDrift =
-					!!mode &&
-					"Replicated" in mode &&
-					mode.Replicated.Replicas !== replicas;
-				if (labelDrift || replicaDrift) {
-					// Patch onto the live spec: drift repair must never start a rollout of its own.
-					await upsertService(ctx, sc.registry?.auth, svc.Spec, (current) => ({
-						...current.Spec,
-						Labels: { ...current.Spec.Labels, ...labels },
-						Mode: { Replicated: { Replicas: replicas } },
-					}));
-					log("warn", "fixed service drift", {
-						serviceId: row.id,
-						labelDrift,
-						replicaDrift,
-					});
-					svc = await inspectService(ctx, name);
-				}
-				// A security move, so it rolls the service once: off a network other tenants share.
-				const nets = svc?.Spec.TaskTemplate.Networks ?? [];
-				const moves = await sharedNetworkMoves(
-					ctx,
-					organizationId,
-					nets.map((n) => n.Target),
-				);
-				if (svc && moves.size) {
-					await upsertService(ctx, sc.registry?.auth, svc.Spec, (current) => ({
-						...current.Spec,
-						TaskTemplate: {
-							...current.Spec.TaskTemplate,
-							Networks: (current.Spec.TaskTemplate.Networks ?? []).map((n) => ({
-								...n,
-								Target: moves.get(n.Target) ?? n.Target,
-							})),
-						},
-					}));
-					log("warn", "moved service off a shared network", {
-						serviceId: row.id,
-						name,
-					});
-					svc = await inspectService(ctx, name);
-				}
+			}
+		} else {
+			await ensureEnvNetwork(ctx, organizationId, row.environmentId);
+			const kind = row.spec.kind === "database" ? "db" : "service";
+			const labels = {
+				...managedLabels({ resource: row.id, kind, org: organizationId }),
+				...scope(ctx).labels,
+				"logistack.environment": row.environmentId,
+			};
+			const replicas = desiredReplicas(row, scaledReplicas(r.autoscale));
+			const actual = svc.Spec.Labels ?? {};
+			const labelDrift = Object.entries(labels).some(
+				([k, v]) => actual[k] !== v,
+			);
+			const mode = svc.Spec.Mode;
+			const replicaDrift =
+				!!mode && "Replicated" in mode && mode.Replicated.Replicas !== replicas;
+			if (labelDrift || replicaDrift) {
+				// Patch onto the live spec: drift repair must never start a rollout of its own.
+				await upsertService(ctx, await registryAuth(), svc.Spec, (current) => ({
+					...current.Spec,
+					Labels: { ...current.Spec.Labels, ...labels },
+					Mode: { Replicated: { Replicas: replicas } },
+				}));
+				log("warn", "fixed service drift", {
+					serviceId: row.id,
+					labelDrift,
+					replicaDrift,
+				});
+				svc = await inspectService(ctx, name);
+			}
+			// A security move, so it rolls the service once: off a network other tenants share.
+			const nets = svc?.Spec.TaskTemplate.Networks ?? [];
+			const moves = await sharedNetworkMoves(
+				ctx,
+				organizationId,
+				nets.map((n) => n.Target),
+			);
+			if (svc && moves.size) {
+				await upsertService(ctx, await registryAuth(), svc.Spec, (current) => ({
+					...current.Spec,
+					TaskTemplate: {
+						...current.Spec.TaskTemplate,
+						Networks: (current.Spec.TaskTemplate.Networks ?? []).map((n) => ({
+							...n,
+							Target: moves.get(n.Target) ?? n.Target,
+						})),
+					},
+				}));
+				log("warn", "moved service off a shared network", {
+					serviceId: row.id,
+					name,
+				});
+				svc = await inspectService(ctx, name);
 			}
 		}
 	}
-	await writeStatus(ctx, row, organizationId, svc, scaled);
+	await writeStatus(ctx, r, svc);
 }
 
 /** One reconcile pass over every service with a desired state. Idempotent; one replica at a time. */
@@ -291,29 +297,26 @@ export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 				service,
 				organizationId: project.organizationId,
 				autoscale: serviceAutoscale,
+				status: serviceStatus,
+				deployed: sql<boolean>`exists (select 1 from ${deployment} where ${deployment.serviceId} = ${service.id} and ${deployment.status} = 'healthy')`,
 			})
 			.from(service)
 			.innerJoin(environment, eq(environment.id, service.environmentId))
 			.innerJoin(project, eq(project.id, environment.projectId))
 			.leftJoin(serviceAutoscale, eq(serviceAutoscale.serviceId, service.id))
+			.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
 			.where(ne(service.kind, "compose"));
-		const pending = rows.length
-			? await ctx.db
-					.select({
-						serviceId: deployment.serviceId,
-						status: deployment.status,
-					})
-					.from(deployment)
-					.where(
-						inArray(
-							deployment.serviceId,
-							rows.map((r) => r.service.id),
-						),
-					)
-			: [];
-		const busy = new Set(
-			pending.filter((d) => !isTerminal(d.status)).map((d) => d.serviceId),
-		);
+		const active = await ctx.db
+			.selectDistinct({ serviceId: deployment.serviceId })
+			.from(deployment)
+			.innerJoin(service, eq(service.id, deployment.serviceId))
+			.where(
+				and(
+					ne(service.kind, "compose"),
+					notInArray(deployment.status, terminal),
+				),
+			);
+		const busy = new Set(active.map((d) => d.serviceId));
 		// A backup or restore holding a service at zero replicas owns it until it ends.
 		const paused = await pausedServices(
 			ctx,
@@ -323,10 +326,8 @@ export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 			try {
 				await reconcileService(
 					ctx,
-					r.service,
-					r.organizationId,
+					r,
 					busy.has(r.service.id) || paused.has(r.service.id),
-					scaledReplicas(r.autoscale),
 				);
 			} catch (e) {
 				log("error", "reconcile failed", {
