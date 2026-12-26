@@ -45,9 +45,9 @@ const columns = col.columns([
 		cell: ({ row: { original: d } }) => (
 			<div className="min-w-0">
 				<Link
-					to="/projects/$projectId"
-					params={{ projectId: d.project.id }}
-					search={{ env: d.environment.id }}
+					to="/projects/$projectId/services/$serviceId/deployments"
+					params={{ projectId: d.project.id, serviceId: d.service.id }}
+					search={{ d: d.id }}
 					className="block truncate font-medium hover:underline"
 				>
 					{d.service.name}

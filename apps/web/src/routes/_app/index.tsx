@@ -1,15 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import {
-	ArrowRight,
-	DatabaseBackup,
-	Fingerprint,
-	type LucideIcon,
-	ServerCrash,
-	XCircle,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { AnimatedNumber } from "@/components/animated-number";
 import { DeploymentsTable } from "@/components/deployments-table";
+import { attentionItems } from "@/components/home/attention";
 import { LiveUsage } from "@/components/monitoring/node-parts";
 import { Page, PageHeader } from "@/components/page-header";
 import { Panel, SkeletonRows } from "@/components/panel";
@@ -21,20 +15,13 @@ import { migrationSourceQuery, migrationsApi } from "@/lib/api/migrations";
 import { nodesQuery } from "@/lib/api/monitoring";
 import { overviewQuery } from "@/lib/api/overview";
 import { projectsQuery } from "@/lib/api/projects";
-import type {
-	ClusterNode,
-	ObservedStatus,
-	Overview,
-	ProjectSummary,
-} from "@/lib/api/types";
-import { daysUntil, relativeTime } from "@/lib/format";
+import type { ObservedStatus, Overview, ProjectSummary } from "@/lib/api/types";
 import {
 	projectHealth,
 	SERVICE_STATUS,
 	severityRank,
 	TONE_DOT,
 	TONE_TEXT,
-	type Tone,
 } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -105,7 +92,7 @@ function ServicesPanel({ data }: { data: Overview | undefined }) {
 								<span
 									aria-hidden
 									className={cn(
-										"size-2 rounded-full",
+										"size-2 shrink-0 rounded-full",
 										TONE_DOT[SERVICE_STATUS[s].tone],
 										s === "stopped" && "opacity-45",
 									)}
@@ -215,79 +202,18 @@ function ProjectsPanel({
 	);
 }
 
-type Attention = {
-	id: string;
-	icon: LucideIcon;
-	tone: Tone;
-	title: string;
-	detail: string;
-	when: string;
-	to?: { projectId: ProjectSummary["id"] };
-	node?: ClusterNode["id"];
-};
-
-function attentionItems(data: Overview, nodes: ClusterNode[]): Attention[] {
-	const items: Attention[] = [];
-	for (const d of data.recentDeployments) {
-		if (d.status !== "failed") continue;
-		items.push({
-			id: d.id,
-			icon: XCircle,
-			tone: "bad",
-			title: `${d.project.name} / ${d.service.name} failed to deploy`,
-			detail: d.error ?? "Deployment failed",
-			when: relativeTime(d.finishedAt ?? d.startedAt ?? d.createdAt),
-			to: { projectId: d.project.id },
-		});
-	}
-	for (const b of data.failedBackups) {
-		items.push({
-			id: b.id,
-			icon: DatabaseBackup,
-			tone: "bad",
-			title: `${b.kind === "verify" ? "Restore test" : "Backup"} failed: ${b.project.name} / ${b.service.name}`,
-			detail: b.error ?? "",
-			when: relativeTime(b.finishedAt ?? b.startedAt),
-			to: { projectId: b.project.id },
-		});
-	}
-	for (const n of nodes) {
-		if (n.status !== "down") continue;
-		const seen = n.lastSeenAt ? relativeTime(n.lastSeenAt) : "never";
-		items.push({
-			id: n.id,
-			icon: ServerCrash,
-			tone: "bad",
-			title: `${n.hostname} is not reporting`,
-			detail: `${n.address} · last seen ${seen}`,
-			when: seen,
-			node: n.id,
-		});
-	}
-	for (const c of data.expiringCertificates) {
-		const days = daysUntil(c.notAfter);
-		if (days > 30) continue;
-		items.push({
-			id: c.id,
-			icon: Fingerprint,
-			tone: days <= 7 ? "warn" : "idle",
-			title: `${c.name} expires in ${days} day${days === 1 ? "" : "s"}`,
-			detail:
-				c.source === "letsencrypt"
-					? "Let's Encrypt renewal hasn't succeeded yet"
-					: "Custom certificate: upload a renewed one",
-			when: new Date(c.notAfter).toLocaleDateString("en", {
-				month: "short",
-				day: "numeric",
-			}),
-		});
-	}
-	return items;
-}
-
-function AttentionPanel({ data }: { data: Overview | undefined }) {
+function AttentionPanel({
+	data,
+	projects,
+}: {
+	data: Overview | undefined;
+	projects: ProjectSummary[] | undefined;
+}) {
 	const { data: nodes } = useQuery(nodesQuery);
-	const items = data && nodes ? attentionItems(data, nodes) : undefined;
+	const items =
+		data && nodes && projects
+			? attentionItems(data, nodes, projects)
+			: undefined;
 	return (
 		<Panel
 			id="attention"
@@ -310,9 +236,12 @@ function AttentionPanel({ data }: { data: Overview | undefined }) {
 				</p>
 			) : (
 				<ul className="t-reveal divide-y">
-					{items.map((a) => {
-						const body = (
-							<>
+					{items.map((a) => (
+						<li key={a.id}>
+							<Link
+								{...a.link}
+								className="flex items-start gap-3 px-4 py-3 transition-colors duration-(--duration-quick) hover:bg-muted/50"
+							>
 								<a.icon
 									className={cn("mt-0.5 size-4 shrink-0", TONE_TEXT[a.tone])}
 									strokeWidth={1.75}
@@ -329,34 +258,9 @@ function AttentionPanel({ data }: { data: Overview | undefined }) {
 								<span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
 									{a.when}
 								</span>
-							</>
-						);
-						const cls =
-							"flex items-start gap-3 px-4 py-3 transition-colors duration-(--duration-quick)";
-						return (
-							<li key={a.id}>
-								{a.to ? (
-									<Link
-										to="/projects/$projectId"
-										params={a.to}
-										className={cn(cls, "hover:bg-muted/50")}
-									>
-										{body}
-									</Link>
-								) : a.node ? (
-									<Link
-										to="/monitoring/nodes/$nodeId"
-										params={{ nodeId: a.node }}
-										className={cn(cls, "hover:bg-muted/50")}
-									>
-										{body}
-									</Link>
-								) : (
-									<div className={cls}>{body}</div>
-								)}
-							</li>
-						);
-					})}
+							</Link>
+						</li>
+					))}
 				</ul>
 			)}
 		</Panel>
@@ -480,7 +384,7 @@ function Home() {
 				<div className="grid min-w-0 content-start gap-6">
 					<ServicesPanel data={data} />
 					<div className="lg:hidden">
-						<AttentionPanel data={data} />
+						<AttentionPanel data={data} projects={projects} />
 					</div>
 					<ProjectsPanel projects={projects} />
 					<Panel id="deployments" title="Recent deployments">
@@ -495,7 +399,7 @@ function Home() {
 				</div>
 				<div className="grid min-w-0 content-start gap-6">
 					<div className="max-lg:hidden">
-						<AttentionPanel data={data} />
+						<AttentionPanel data={data} projects={projects} />
 					</div>
 					<NodesPanel />
 				</div>
