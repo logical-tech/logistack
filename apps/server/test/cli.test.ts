@@ -37,7 +37,7 @@ describe.skipIf(!hasDocker)("logistack CLI", () => {
 	};
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "cli", label: "cli" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		const cookie = await h.signIn(owner.email, owner.password);
 		const as = (body?: unknown) => ({ headers: { cookie }, body });

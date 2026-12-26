@@ -46,7 +46,7 @@ describe.skipIf(!hasDocker)("host-level service settings", () => {
 		});
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "hostset", label: "hostset" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		ownerCookie = await h.signIn(owner.email, owner.password);

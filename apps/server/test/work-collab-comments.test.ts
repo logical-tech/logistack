@@ -14,7 +14,7 @@ describe.skipIf(!hasDocker)("work comments, inbox and prefs", () => {
 	const events: EventEnvelope[] = [];
 
 	beforeAll(async () => {
-		f = await collabFixture("wcol-cm");
+		f = await collabFixture();
 		f.h.deps.bus.onEvent((e) => events.push(e));
 	}, 120_000);
 	afterAll(() => f?.h.close());

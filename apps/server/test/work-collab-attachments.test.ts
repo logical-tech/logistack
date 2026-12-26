@@ -88,7 +88,7 @@ describe.skipIf(!hasDocker)("work attachments", () => {
 	let f: Awaited<ReturnType<typeof collabFixture>>;
 
 	beforeAll(async () => {
-		f = await collabFixture("wcol-at");
+		f = await collabFixture();
 	}, 120_000);
 	afterAll(() => f?.h.close());
 
@@ -466,6 +466,10 @@ describe.skipIf(!hasDocker)("work attachments", () => {
 			.from(workAttachment)
 			.where(eq(workAttachment.driver, "s3"));
 		const referenced = new Set(live.flatMap((l) => [l.key, l.thumb]));
+		expect(live.some((l) => l.thumb)).toBe(true);
+		for (const l of live)
+			for (const key of [l.key, l.thumb])
+				if (key) expect(objects.has(key)).toBe(true);
 		expect([...objects.keys()].every((k) => referenced.has(k))).toBe(true);
 		const projects = await f.h.deps.db
 			.select()

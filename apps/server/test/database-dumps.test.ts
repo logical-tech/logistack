@@ -175,8 +175,6 @@ describe.skipIf(!hasDocker)("database dump and restore API", () => {
 
 	beforeAll(async () => {
 		h = await startHarness({
-			area: "dbx5",
-			label: "dbx5",
 			env: { MAX_RESTORE_BYTES: String(LIMIT) },
 		});
 		real = h.deps.nodes;

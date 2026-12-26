@@ -65,8 +65,7 @@ async function sweep() {
 		const left = (
 			await docker.containers.list({ name: [PREFIX] }, true)
 		).filter((c) => c.Names.some((n) => n.startsWith(`/${PREFIX}`)));
-		for (const c of left)
-			await docker.containers.remove(c.Id, true).catch(() => {});
+		for (const c of left) Bun.spawnSync(["docker", "rm", "-f", "-v", c.Id]);
 		return left.length === 0;
 	}).catch(() => {});
 }
@@ -116,7 +115,7 @@ test("normalizeContainerPath keeps paths inside the root and in normal form", ()
 
 describe.skipIf(!hasDocker)("container file browser, end to end", () => {
 	beforeAll(async () => {
-		h = await startHarness({ area: "cfiles", label: "cfiles" });
+		h = await startHarness();
 		await docker.images.inspect(IMAGE).catch(() => docker.images.pull(IMAGE));
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);

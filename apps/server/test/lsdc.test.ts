@@ -26,7 +26,7 @@ describe.skipIf(!hasDocker)("LSDC API", () => {
 	const limits = { cpu: 0.5, ramMb: 512, storageMb: 2048 };
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "lsdc", label: "lsdc" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = await h.call("POST", "/api/projects", {

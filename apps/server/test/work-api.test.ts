@@ -45,7 +45,7 @@ const uniq = (p: string) => `${p}-${++seq}`;
 describe.skipIf(!hasDocker)("work api", () => {
 	let w: World;
 	beforeAll(async () => {
-		w = await startWorld("work-api");
+		w = await startWorld();
 	}, 120_000);
 	afterAll(() => w?.close());
 

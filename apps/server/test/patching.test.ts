@@ -18,7 +18,7 @@ describe.skipIf(!hasDocker)("node patching routes", () => {
 	const asDev = () => ({ headers: { authorization: `Bearer ${devKey}` } });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "patching", label: "patching" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

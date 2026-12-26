@@ -58,7 +58,7 @@ describe.skipIf(!hasDocker)("game servers", () => {
 	const closers: (() => void)[] = [];
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "games", label: "games" });
+		h = await startHarness();
 		const orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

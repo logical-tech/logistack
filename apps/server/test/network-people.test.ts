@@ -13,7 +13,7 @@ describe.skipIf(!hasDocker)("home network people and devices api", () => {
 	const as = (body?: unknown) => ({ headers: { cookie }, body });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "netpeople", label: "netpeople" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 	}, 120_000);

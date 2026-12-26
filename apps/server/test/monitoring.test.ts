@@ -73,7 +73,7 @@ describe.skipIf(!hasDocker)("monitoring api", () => {
 	const as = () => ({ headers: { cookie } });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "mon", label: "mon" });
+		h = await startHarness();
 		orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

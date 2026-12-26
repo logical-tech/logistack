@@ -44,7 +44,7 @@ describe.skipIf(!hasDocker)("database explorer API", () => {
 		h.call("GET", `/api/databases/${id}/schema`, { headers });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "dbx", label: "dbx" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		const prj = await h.call("POST", "/api/projects", {

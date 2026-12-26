@@ -31,7 +31,7 @@ describe.skipIf(!hasDocker)("plugins", () => {
 	const as = () => ({ headers: { cookie } });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "plugins", label: "plugins" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		// The plugin and the chat receiver run on loopback.

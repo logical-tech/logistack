@@ -96,7 +96,7 @@ describe.skipIf(!hasDocker)("work git links", () => {
 			.where(eq(workGitLink.taskId, taskId));
 
 	beforeAll(async () => {
-		w = await workHarness("git");
+		w = await workHarness();
 		const created = await w.h.call("POST", "/api/git-providers", {
 			...w.as(),
 			body: {
