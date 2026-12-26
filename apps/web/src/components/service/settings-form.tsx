@@ -465,6 +465,8 @@ function DangerZone({
 										navigate({
 											to: "/projects/$projectId",
 											params: { projectId },
+											// The unsaved edits went with the service.
+											ignoreBlocker: true,
 										});
 									},
 									onError: (e) =>
