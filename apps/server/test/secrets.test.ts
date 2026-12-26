@@ -11,15 +11,24 @@ import {
 import { loadService } from "@logistack/worker/load";
 import { convertLegacySecrets } from "@logistack/worker/secrets";
 import { and, eq, inArray } from "drizzle-orm";
+import { redact } from "../src/audit.ts";
 import { serviceEnvValues } from "../src/secret-refs.ts";
 import { generateEd25519 } from "../src/ssh.ts";
-import { hasDocker, outside, startWorld, type World } from "./harness.ts";
+import {
+	hasDocker,
+	imageSpec,
+	outside,
+	startWorld,
+	type Who,
+	type World,
+} from "./harness.ts";
 import { type Route, routesOf } from "./routes.ts";
 import { seedEveryTable } from "./seed.ts";
 
 describe.skipIf(!hasDocker)("credentials", () => {
 	let w: World;
 	let routes: Route[];
+	let configured: string;
 	/** What was handed to the API, by a word that names it. */
 	const given = new Map<string, string>();
 	const canary = (name: string) => {
@@ -48,6 +57,12 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		const ids = await seedEveryTable(w.db, w.A, "user-admin");
 		// The seeded data key opens nothing; let the server mint a real one.
 		await w.db.delete(secretKey);
+		const file = [
+			{ kind: "config", target: "/etc/app.conf", content: canary("file") },
+		];
+		configured = await w.service("owner", w.shop.env, "Configured", imageSpec, {
+			mounts: file,
+		});
 		const add = async (table: string, path: string, body: object) => {
 			const { id } = await w.ok("owner", "POST", path, body);
 			ids.set(table, id);
@@ -55,7 +70,7 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		};
 		ids.set("project", w.shop.id);
 		ids.set("environment", w.shop.env);
-		const app = w.web;
+		const app = configured;
 		ids.set("service", app);
 		await add("secret", "/secrets", {
 			scope: "project",
@@ -161,6 +176,42 @@ describe.skipIf(!hasDocker)("credentials", () => {
 	afterAll(() => w?.close());
 
 	test("none is in the database in clear, audit log included", async () => {
+		// Refused and failed requests are on record too.
+		const manifest = await w.ok(
+			"owner",
+			"GET",
+			`/projects/${w.shop.id}/manifest`,
+		);
+		const files = await w.ok("owner", "GET", `/services/${configured}/files`);
+		const refused: [Who, string, string, object][] = [
+			[
+				"developer",
+				"POST",
+				"/ai/provider-keys",
+				{ provider: "openai", label: "x", key: given.get("ai") },
+			],
+			[
+				"viewer",
+				"PUT",
+				`/services/${configured}/files/${files.files[0].id}`,
+				{ content: given.get("file") },
+			],
+			[
+				"viewer",
+				"POST",
+				`/environments/${w.shop.env}/stacks`,
+				{ name: "x", composeYaml: `x: ${given.get("compose")}` },
+			],
+			["viewer", "POST", `/projects/${w.shop.id}/apply`, { manifest }],
+			[
+				"viewer",
+				"POST",
+				`/projects/${w.shop.id}/apply`,
+				{ manifest: JSON.stringify(manifest) },
+			],
+		];
+		for (const [who, method, path, body] of refused)
+			expect((await w.as(who, method, path, body)).status).toBe(403);
 		const tables = await w.db.$client<{ t: string }[]>`
 			select relname t from pg_class where relkind in ('r', 'p') and not relispartition
 			and relnamespace = 'public'::regnamespace`;
@@ -172,6 +223,15 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		}
 		expect(given.size).toBeGreaterThan(14);
 		expect(leaks).toEqual([]);
+	});
+
+	test("the audit log still says what a DNS record was set to", () => {
+		const input = { records: [{ content: "203.0.113.7" }] };
+		expect(redact({ input }, "dns_record.upsert")).toEqual({ input });
+		// The Agent's operations are named as MCP tools are.
+		expect(redact({ key: "k" }, "ai_provider_key_create")).toEqual({
+			key: "[redacted]",
+		});
 	});
 
 	test("no GET shows one to a viewer, and an owner sees only what they could edit in place", async () => {
@@ -186,8 +246,11 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		expect(await seen("viewer")).toEqual([]);
 		expect(await seen("owner")).toEqual([
 			"GET /env-vars env-var",
+			"GET /environments/:id/manifest file",
+			"GET /projects/:id/manifest file",
 			"GET /registries/:id/credentials registry",
 			"GET /services/:id/env-vars env-var",
+			"GET /services/:id/files file",
 		]);
 	}, 60_000);
 });
