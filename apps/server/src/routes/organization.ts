@@ -19,7 +19,9 @@ import {
 import { and, count, desc, eq, ne, sql } from "drizzle-orm";
 import { currentActor, requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { checkedCertificates } from "../certs.ts";
 import { deploymentColumns } from "../columns.ts";
+import { certificateFaults, HomeFault, homeFaults } from "../home-faults.ts";
 import {
 	body,
 	Deployment,
@@ -323,7 +325,7 @@ export const organizationRoutes = router()
 			path: "/home/summary",
 			tags: ["home"],
 			security,
-			summary: "Counts by status and recent deployments",
+			summary: "Counts by status, recent deployments and what is broken",
 			middleware: [requirePermission("read", inOrganization)],
 			responses: {
 				200: json(
@@ -337,6 +339,9 @@ export const organizationRoutes = router()
 								project: Named,
 							}),
 						),
+						faults: z.array(HomeFault),
+						/** Checks with no recent answer: `faults` says nothing about them. */
+						unchecked: z.array(z.enum(["certificates"])),
 					}),
 					"Summary",
 				),
@@ -344,41 +349,46 @@ export const organizationRoutes = router()
 			},
 		}),
 		async (c) => {
-			const { db } = c.var.deps;
+			const { db, config } = c.var.deps;
 			const orgId = requireActor(c).organizationId;
 			const observed = sql<
 				(typeof observedStates)[number]
 			>`coalesce(${serviceStatus.observed}, 'unknown')`;
-			const [projects, byStatus, recentDeployments] = await Promise.all([
-				db.$count(project, eq(project.organizationId, orgId)),
-				db
-					.select({ status: observed, n: count() })
-					.from(service)
-					.innerJoin(environment, eq(environment.id, service.environmentId))
-					.innerJoin(project, eq(project.id, environment.projectId))
-					.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
-					.where(eq(project.organizationId, orgId))
-					.groupBy(observed),
-				db
-					.select({
-						deployment: deploymentColumns,
-						service: { id: service.id, name: service.name },
-						environment: { id: environment.id, name: environment.name },
-						project: { id: project.id, name: project.name },
-					})
-					.from(deployment)
-					.innerJoin(service, eq(service.id, deployment.serviceId))
-					.innerJoin(environment, eq(environment.id, service.environmentId))
-					.innerJoin(project, eq(project.id, environment.projectId))
-					.where(
-						and(
-							eq(project.organizationId, orgId),
-							ne(deployment.status, "skipped"),
-						),
-					)
-					.orderBy(desc(deployment.createdAt))
-					.limit(10),
-			]);
+			const [projects, byStatus, recentDeployments, faults, certs] =
+				await Promise.all([
+					db.$count(project, eq(project.organizationId, orgId)),
+					db
+						.select({ status: observed, n: count() })
+						.from(service)
+						.innerJoin(environment, eq(environment.id, service.environmentId))
+						.innerJoin(project, eq(project.id, environment.projectId))
+						.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
+						.where(eq(project.organizationId, orgId))
+						.groupBy(observed),
+					db
+						.select({
+							deployment: deploymentColumns,
+							service: { id: service.id, name: service.name },
+							environment: { id: environment.id, name: environment.name },
+							project: { id: project.id, name: project.name },
+						})
+						.from(deployment)
+						.innerJoin(service, eq(service.id, deployment.serviceId))
+						.innerJoin(environment, eq(environment.id, service.environmentId))
+						.innerJoin(project, eq(project.id, environment.projectId))
+						.where(
+							and(
+								eq(project.organizationId, orgId),
+								ne(deployment.status, "skipped"),
+							),
+						)
+						.orderBy(desc(deployment.createdAt))
+						.limit(10),
+					homeFaults(db, orgId),
+					checkedCertificates(config.REDIS_URL).then(
+						(all) => all && certificateFaults(db, orgId, all),
+					),
+				]);
 			const services = Object.fromEntries(
 				observedStates.map((s) => [s, 0]),
 			) as Record<(typeof observedStates)[number], number>;
@@ -390,6 +400,8 @@ export const organizationRoutes = router()
 					recentDeployments: recentDeployments.map(
 						({ deployment: d, ...names }) => ({ ...d, ...names }),
 					),
+					faults: [...faults, ...(certs ?? [])],
+					unchecked: certs ? [] : ["certificates" as const],
 				},
 				200,
 			);

@@ -140,31 +140,12 @@ export type NodeJoin = Ok<Api["nodes"]["joins"][":id"]["$get"]>;
 export type NodeJoinInput = Body<Api["nodes"]["joins"]["$post"]>;
 export type PreflightCheck = NodeJoin["checks"][number];
 
-/** Home sections with no endpoint yet: certificates and backups (empty over HTTP). */
-// shortcut: hand-written until the server has certificate and backup endpoints.
-export type CertificateSummary = {
-	id: string;
-	name: string;
-	source: "letsencrypt" | "custom";
-	notAfter: string;
-};
+type HomeSummary = Ok<Api["home"]["summary"]["$get"]>;
+/** Something the server knows is broken, and since when. */
+export type HomeFault = HomeSummary["faults"][number];
 
-export type BackupRunListItem = {
-	id: string;
-	status: "running" | "succeeded" | "failed";
-	kind: "backup" | "verify" | "restore";
-	startedAt: string;
-	finishedAt: string | null;
-	error: string | null;
-	service: { id: ServiceId; name: string };
-	project: { id: ProjectId; name: string };
-};
-
-/** Home: the server's summary plus the panels whose endpoints don't exist yet (empty over HTTP). */
-export type Overview = {
+/** Home: the server's summary under the names the panels use. */
+export type Overview = Omit<HomeSummary, "projects" | "services"> & {
 	projectCount: number;
 	servicesByStatus: Record<ObservedStatus, number>;
-	recentDeployments: DeploymentListItem[];
-	failedBackups: BackupRunListItem[];
-	expiringCertificates: CertificateSummary[];
 };
