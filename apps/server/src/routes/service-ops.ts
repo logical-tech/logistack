@@ -78,6 +78,8 @@ export const TaskView = z.object({
 	message: z.string().optional(),
 	error: z.string().nullable(),
 	at: z.string().optional(),
+	/** The deployment it runs; unset until the reconciler's next pass after an update. */
+	deployment: z.string().nullish(),
 });
 export type TaskView = z.infer<typeof TaskView>;
 
@@ -100,7 +102,7 @@ const ServiceOverview = Service.extend({
 		/** Set while tasks keep failing. */
 		crashLoop: CrashLoop.nullable(),
 	}),
-	/** Newest healthy deployment: the image the service runs. */
+	/** The deployment the service runs: the newest healthy one, or a failed one that came up after its time limit. */
 	current: Deployment.nullable(),
 	latest: Deployment.nullable(),
 }).openapi("ServiceOverview");
@@ -241,6 +243,38 @@ async function setDesired(
 	return row;
 }
 
+/**
+ * The deployment the service runs. Swarm can finish a rollout after the deployment gave up on it:
+ * when every running task carries that failed deployment, it is the one, not the healthy one before.
+ */
+async function runningDeployment(
+	c: Context<Env>,
+	serviceId: string,
+	tasks: TaskView[],
+) {
+	const [up, ...others] = new Set(
+		tasks.filter((t) => t.state === "running").map((t) => t.deployment),
+	);
+	const late = others.length ? undefined : up;
+	const [row] = await c.var.deps.db
+		.select(deploymentColumns)
+		.from(deployment)
+		.where(
+			and(
+				eq(deployment.serviceId, serviceId),
+				or(
+					eq(deployment.status, "healthy"),
+					late
+						? and(eq(deployment.id, late), eq(deployment.status, "failed"))
+						: undefined,
+				),
+			),
+		)
+		.orderBy(desc(deployment.createdAt))
+		.limit(1);
+	return row;
+}
+
 /** The variables of every scope that apply to the service of this request, or only those named `keys`. */
 export async function effectiveVars(c: Context<Env>, keys?: string[]) {
 	const actor = requireActor(c);
@@ -343,16 +377,9 @@ export const serviceOps = router()
 				.leftJoin(serviceStatus, eq(serviceStatus.serviceId, service.id))
 				.where(eq(service.id, id));
 			if (!row) throw notFound("service");
-			const [tasks, [current], [latest]] = await Promise.all([
-				serviceTasks(c, id),
-				db
-					.select(deploymentColumns)
-					.from(deployment)
-					.where(
-						and(eq(deployment.serviceId, id), eq(deployment.status, "healthy")),
-					)
-					.orderBy(desc(deployment.createdAt))
-					.limit(1),
+			const tasks = await serviceTasks(c, id);
+			const [current, [latest]] = await Promise.all([
+				runningDeployment(c, id, tasks),
 				// A skipped trigger never ran: the latest deployment is the latest that did or will.
 				db
 					.select(deploymentColumns)
@@ -505,7 +532,7 @@ export const serviceOps = router()
 				security,
 				summary: "Rolling restart on the current image",
 				description:
-					"Queues a deployment of the newest healthy deployment's image: no build, Swarm replaces tasks start-first.",
+					"Queues a deployment of the image the service runs: no build, Swarm replaces tasks start-first.",
 				middleware: [requirePermission("deploy", byParam("service"))],
 				request: { params: IdParam },
 				responses: { 202: json(Deployment, "Queued"), ...errors },
@@ -513,14 +540,7 @@ export const serviceOps = router()
 		),
 		async (c) => {
 			const { id } = c.req.valid("param");
-			const [current] = await c.var.deps.db
-				.select()
-				.from(deployment)
-				.where(
-					and(eq(deployment.serviceId, id), eq(deployment.status, "healthy")),
-				)
-				.orderBy(desc(deployment.createdAt))
-				.limit(1);
+			const current = await runningDeployment(c, id, await serviceTasks(c, id));
 			if (!current?.imageRef)
 				throw new Failure(
 					"conflict",
