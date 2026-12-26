@@ -1,8 +1,10 @@
+import type { DatabaseEngine } from "@logistack/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, GitCommitHorizontal, Globe, Plus } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
+import { internalConnection } from "@/components/database/connect-uri";
 import { Panel } from "@/components/panel";
 import { AddDomainDialog } from "@/components/service/add-domain-dialog";
 import {
@@ -13,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { domainsQuery } from "@/lib/api/networking";
 import {
+	envVarsQuery,
 	overviewQuery,
 	runningInstead,
 	type ServiceOverview,
@@ -262,6 +265,56 @@ function Current({
 	);
 }
 
+/** The question after creating a database: what an app puts in its variables to reach it. */
+function Connect({
+	service: o,
+	engine,
+	projectId,
+}: {
+	service: ServiceOverview;
+	engine: DatabaseEngine;
+	projectId: ProjectId;
+}) {
+	const { data: vars, isError } = useQuery(envVarsQuery(o.id));
+	if (isError) return null;
+	const { uri, passwordKey } = internalConnection(engine, o.slug, vars ?? []);
+	return (
+		<Panel title="Connect" id="connect">
+			<div className="grid gap-3 px-4 py-4">
+				<div className="flex min-w-0 items-start gap-1">
+					<code className="min-w-0 font-mono text-[13px] wrap-anywhere">
+						{vars ? uri : "\u00a0"}
+					</code>
+					<CopyButton
+						value={uri}
+						label="Copy connection string"
+						className="-my-1.5 shrink-0"
+					/>
+				</div>
+				<p className="text-sm text-pretty text-muted-foreground">
+					Services in this environment connect with this address. Save it as a
+					secret on the app, for example <Code>DATABASE_URL</Code>,{" "}
+					{engine === "libsql" ? "with" : "and replace"}{" "}
+					<Code>{passwordKey}</Code>{" "}
+					{engine === "libsql" ? "as its auth token" : "with the value"} from{" "}
+					<Link
+						to="/projects/$projectId/services/$serviceId/environment"
+						params={{ projectId, serviceId: o.id }}
+						className="text-foreground underline underline-offset-4"
+					>
+						Environment
+					</Link>
+					. The app reads it from its next deployment.
+				</p>
+			</div>
+		</Panel>
+	);
+}
+
+const Code = ({ children }: { children: ReactNode }) => (
+	<code className="font-mono text-xs text-foreground">{children}</code>
+);
+
 function Domains({ service: o }: { service: ServiceOverview }) {
 	const { data } = useQuery(domainsQuery);
 	const mine = data?.filter((d) => d.service.id === o.id);
@@ -415,6 +468,13 @@ function OverviewTab() {
 			<FailedDeployNotice service={service} projectId={projectId} />
 			<CrashLoopNotice service={service} projectId={projectId} />
 			<div className="grid content-start gap-6">
+				{service.spec.kind === "database" && (
+					<Connect
+						service={service}
+						engine={service.spec.engine}
+						projectId={projectId}
+					/>
+				)}
 				<Replicas tasks={service.status.tasks} />
 				<Current service={service} projectId={projectId} />
 			</div>
