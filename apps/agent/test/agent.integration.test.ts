@@ -399,14 +399,17 @@ describe.skipIf(!hasDocker)("agent against the local daemon", () => {
 			content: "hello",
 			truncated: true,
 		});
-		await expect(read("/tmp/up", 5)).rejects.toMatchObject({
+		// Not `expect().rejects`: it waits inside the socket's message handler, where Bun 1.4.5 takes
+		// the next frame for a broken one and closes the connection.
+		const refusal = (p: Promise<unknown>) => p.catch((e: unknown) => e);
+		expect(await refusal(read("/tmp/up", 5))).toMatchObject({
 			code: "bad_request",
 		});
-		await expect(read("/tmp/none", 5)).rejects.toMatchObject({
+		expect(await refusal(read("/tmp/none", 5))).toMatchObject({
 			code: "not_found",
 		});
 		const onto = open({ op: "write", target, path: "/tmp/up/note.txt" });
-		await expect(onto.next()).rejects.toMatchObject({ code: "bad_request" });
+		expect(await refusal(onto.next())).toMatchObject({ code: "bad_request" });
 	});
 
 	test("metrics land on ls:metrics with sane values", async () => {

@@ -28,7 +28,7 @@ function docker(...args: string[]): string {
 	return p.stdout.toString().trim();
 }
 const ours = (kind: string, ...extra: string[]) =>
-	docker(kind, "ls", "--filter", `name=${PREFIX}`, ...extra)
+	docker(kind, "ls", ...extra)
 		.split("\n")
 		.filter((n) => n.startsWith(PREFIX));
 
