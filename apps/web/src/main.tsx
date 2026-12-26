@@ -10,11 +10,16 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ApiError } from "./lib/api";
+import { sessionEnded } from "./lib/session";
 import { ENROL_PATH, isTwoFactorRequired } from "./lib/two-factor-gate";
 import { routeTree } from "./routeTree.gen";
 
 // The organization's two-factor deadline passed mid-session: every API call now fails the same way.
 function onApiError(err: unknown) {
+	void sessionEnded(queryClient, err).then((ended) => {
+		if (ended) void router.invalidate(); // the app shell sends them to sign in
+	});
 	if (!isTwoFactorRequired(err)) return;
 	void queryClient.invalidateQueries({ queryKey: ["me"] });
 	if (router.state.location.pathname !== ENROL_PATH)
@@ -27,7 +32,10 @@ const queryClient = new QueryClient({
 	defaultOptions: {
 		queries: {
 			staleTime: 10_000,
-			retry: (count, err) => count < 1 && !isTwoFactorRequired(err),
+			retry: (count, err) =>
+				count < 1 &&
+				!isTwoFactorRequired(err) &&
+				!(err instanceof ApiError && err.status === 401),
 			refetchOnWindowFocus: true,
 		},
 	},
