@@ -13,6 +13,7 @@ import {
 	type Steps,
 } from "../src/deploy.ts";
 import type { DomainRow } from "../src/load.ts";
+import { ExecFailed } from "../src/node-runner.ts";
 import { domainRoute, routeAccess, routeEdge } from "../src/proxy.ts";
 import { crashLoop, observe } from "../src/reconcile.ts";
 import { tagsToDelete } from "../src/retention.ts";
@@ -372,4 +373,9 @@ test("a restored copy counts only with at least one table or database in it", ()
 	for (const output of ["0\n", "", "ERROR 1045"])
 		expect(ok("mysql", output)).toBe(false);
 	expect(ok("mongo", "\n")).toBe(false);
+});
+
+test("a command that fails without a word still leaves a readable error", () => {
+	expect(new ExecFailed(1, "").message).toBe("exit 1: no output on stderr");
+	expect(new ExecFailed(1, "disk full").message).toBe("exit 1: disk full");
 });
