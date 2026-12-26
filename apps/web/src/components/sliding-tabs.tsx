@@ -1,8 +1,10 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
 	type KeyboardEvent,
 	type ReactNode,
 	useLayoutEffect,
 	useRef,
+	useState,
 } from "react";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +31,7 @@ export function SlidingTabs<T extends string>({
 	const listRef = useRef<HTMLDivElement>(null);
 	const pillRef = useRef<HTMLSpanElement>(null);
 	const painted = useRef(false);
+	const [hidden, setHidden] = useState({ left: false, right: false });
 
 	useLayoutEffect(() => {
 		const list = listRef.current;
@@ -45,6 +48,14 @@ export function SlidingTabs<T extends string>({
 				pill.style.transition = "";
 			}
 		};
+		const measure = () => {
+			const left = list.scrollLeft > 1;
+			const right = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+			setHidden((h) =>
+				h.left === left && h.right === right ? h : { left, right },
+			);
+		};
+		list.addEventListener("scroll", measure, { passive: true });
 		place(painted.current);
 		painted.current = true;
 		// A list wider than the screen scrolls; keep the active tab in it.
@@ -54,10 +65,16 @@ export function SlidingTabs<T extends string>({
 				0,
 				tab.offsetLeft + tab.offsetWidth / 2 - list.clientWidth / 2,
 			);
-		const ro = new ResizeObserver(() => place(false));
+		const ro = new ResizeObserver(() => {
+			place(false);
+			measure();
+		});
 		ro.observe(list);
 		for (const tab of list.querySelectorAll("[role=tab]")) ro.observe(tab);
-		return () => ro.disconnect();
+		return () => {
+			ro.disconnect();
+			list.removeEventListener("scroll", measure);
+		};
 	}, [value]);
 
 	function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -74,42 +91,78 @@ export function SlidingTabs<T extends string>({
 	}
 
 	return (
-		<div
-			ref={listRef}
-			role="tablist"
-			aria-label={label}
-			onKeyDown={onKeyDown}
-			className="no-scrollbar relative -mb-px flex gap-1 overflow-x-auto"
-		>
-			{items.map((t) => {
-				const selected = t.id === value;
-				return (
-					<button
-						key={t.id}
-						type="button"
-						role="tab"
-						id={`${idPrefix}-tab-${t.id}`}
-						aria-controls={`${idPrefix}-panel`}
-						aria-selected={selected}
-						tabIndex={selected ? 0 : -1}
-						data-tab={t.id}
-						onClick={() => onChange(t.id)}
-						className={cn(
-							"relative flex h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm whitespace-nowrap transition-colors duration-(--duration-fast) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-							selected
-								? "text-foreground"
-								: "text-muted-foreground hover:text-foreground",
-						)}
-					>
-						{t.label}
-					</button>
-				);
-			})}
-			<span
-				ref={pillRef}
-				aria-hidden
-				className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-0 rounded-full bg-foreground transition-[transform,width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none"
-			/>
+		<div className="relative -mb-px min-w-0">
+			<div
+				ref={listRef}
+				role="tablist"
+				aria-label={label}
+				onKeyDown={onKeyDown}
+				className="no-scrollbar relative flex gap-1 overflow-x-auto"
+			>
+				{items.map((t) => {
+					const selected = t.id === value;
+					return (
+						<button
+							key={t.id}
+							type="button"
+							role="tab"
+							id={`${idPrefix}-tab-${t.id}`}
+							aria-controls={`${idPrefix}-panel`}
+							aria-selected={selected}
+							tabIndex={selected ? 0 : -1}
+							data-tab={t.id}
+							onClick={() => onChange(t.id)}
+							className={cn(
+								"relative flex h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm whitespace-nowrap transition-colors duration-(--duration-fast) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+								selected
+									? "text-foreground"
+									: "text-muted-foreground hover:text-foreground",
+							)}
+						>
+							{t.label}
+						</button>
+					);
+				})}
+				<span
+					ref={pillRef}
+					aria-hidden
+					className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-0 rounded-full bg-foreground transition-[transform,width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none"
+				/>
+			</div>
+			{(["left", "right"] as const).map(
+				(side) =>
+					hidden[side] && (
+						// Only for the mouse: arrow keys already reach every tab.
+						<button
+							key={side}
+							type="button"
+							tabIndex={-1}
+							aria-hidden
+							onClick={() => {
+								const list = listRef.current;
+								list?.scrollBy({
+									left: list.clientWidth * (side === "left" ? -0.7 : 0.7),
+									behavior: matchMedia("(prefers-reduced-motion: reduce)")
+										.matches
+										? "auto"
+										: "smooth",
+								});
+							}}
+							className={cn(
+								"absolute top-0 bottom-0.5 flex w-6 items-center bg-background text-muted-foreground transition-colors duration-(--duration-quick) hover:text-foreground before:pointer-events-none before:absolute before:inset-y-0 before:w-6 before:from-background before:to-transparent",
+								side === "left"
+									? "left-0 justify-start before:left-full before:bg-linear-to-r"
+									: "right-0 justify-end before:right-full before:bg-linear-to-l",
+							)}
+						>
+							{side === "left" ? (
+								<ChevronLeft className="size-4" />
+							) : (
+								<ChevronRight className="size-4" />
+							)}
+						</button>
+					),
+			)}
 		</div>
 	);
 }
