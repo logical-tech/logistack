@@ -207,6 +207,19 @@ test("a variable name is a shell name, and LOGISTACK_ ones are ours", () => {
 	expect(template({ LOGISTACK_URL: "x" })).toBe(false);
 });
 
+test("a template runs a fixed version of an image, never one that moves", () => {
+	const digest = `nginx@sha256:${"a".repeat(64)}`;
+	const accepted = (image: string) =>
+		TemplateApplication.safeParse({ name: "web", kind: "application", image })
+			.success;
+	expect(
+		[
+			...["nginx:1.27", "localhost:5000/app:2", digest, "nginx:latest"],
+			...["nginx", "localhost:5000/app", "app:stable", "app:$TAG"],
+		].filter(accepted),
+	).toEqual(["nginx:1.27", "localhost:5000/app:2", digest]);
+});
+
 test("a secret reference names one key in one provider and nothing else", () => {
 	const ref = { provider: "op", path: ["Prod Vault", "a#b/c"], key: "x y" };
 	const text = formatSecretReference(ref);

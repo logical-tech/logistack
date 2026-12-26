@@ -98,7 +98,7 @@ describe.skipIf(!hasDocker)("uptime end to end", () => {
 			},
 		};
 		ctx = { db: h.deps.db, masterKey: h.deps.masterKey, bus } as unknown as Ctx;
-	});
+	}, 60_000);
 	afterAll(async () => {
 		ctx?.bus.redis.close();
 		await h?.close();

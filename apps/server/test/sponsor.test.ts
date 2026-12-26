@@ -17,7 +17,7 @@ describe.skipIf(!hasDocker)("sponsor key", () => {
 		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
-	});
+	}, 60_000);
 	afterAll(() => h?.close());
 
 	test("starts without a sponsorship and refuses keys LogiStack didn't sign", async () => {

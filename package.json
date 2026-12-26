@@ -10,11 +10,11 @@
 	"scripts": {
 		"dev:infra": "docker compose -f docker-compose.dev.yml up -d",
 		"typecheck": "for d in apps/* packages/*; do (cd $d && tsc -p . --noEmit) || exit 1; done",
-		"test": "bun test",
+		"test": "bun test --timeout 60000",
 		"test:leaks": "bun packages/db/test/leaks.ts",
 		"lint": "biome check .",
 		"format": "biome format --write .",
-		"check": "bun run typecheck && biome check . && bun test"
+		"check": "bun run typecheck && biome check . && bun run test"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.4",

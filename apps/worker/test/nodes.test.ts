@@ -12,6 +12,7 @@ import {
 } from "../src/node-scripts.ts";
 import { syncNodes } from "../src/nodes.ts";
 import { sshArgv } from "../src/ssh.ts";
+import { guardDockerObjects, removeDockerObjects } from "./cleanup.ts";
 import {
 	docker,
 	hasDocker,
@@ -45,17 +46,11 @@ describe.skipIf(!free)("nodes of the Swarm", () => {
 
 	beforeAll(async () => {
 		t = await testWorker("nod");
+		for (const label of [INGRESS, zone]) guardDockerObjects(`label:${label}`);
 		docker("node", "update", "--label-add", `${INGRESS}=pending`, self);
 	}, 60_000);
 	afterAll(async () => {
-		Bun.spawnSync(["docker", "node", "update", "--label-rm", INGRESS, self], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		Bun.spawnSync(["docker", "node", "update", "--label-rm", zone, self], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
+		for (const label of [INGRESS, zone]) removeDockerObjects(`label:${label}`);
 		await t?.stop();
 	});
 

@@ -457,7 +457,10 @@ describe.skipIf(!hasDocker)("access to every route", () => {
 			});
 			for (const channel of channels)
 				ws.send(JSON.stringify({ type: "subscribe", channel }));
-			for (let i = 0; i < 300 && seen.length < channels.length; i++)
+			// A granted channel may carry messages before the last reply is in.
+			const replies = () =>
+				seen.filter((m) => m.type === "subscribed" || m.type === "error");
+			for (let i = 0; i < 300 && replies().length < channels.length; i++)
 				await Bun.sleep(10);
 			const granted = seen
 				.splice(0)

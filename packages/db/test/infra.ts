@@ -1,15 +1,7 @@
 import { createDb, runMigrations } from "../src/index.ts";
+import { docker, hasDocker } from "./docker.ts";
 
-export const hasDocker =
-	Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" })
-		.exitCode === 0;
-
-export function docker(...args: string[]): string {
-	const p = Bun.spawnSync(["docker", ...args], { stderr: "pipe" });
-	if (p.exitCode !== 0)
-		throw new Error(`docker ${args[0]} failed: ${p.stderr.toString()}`);
-	return p.stdout.toString().trim();
-}
+export { docker, hasDocker };
 
 type Infra = { postgres: string; redis: string };
 
@@ -85,6 +77,10 @@ const shared = globalThis as {
 	lsTestInfra?: Promise<Infra>;
 	lsTestCount?: number;
 };
+
+// Started while the file loads: Bun kills what a test or a hook started as soon as any test times
+// out, and every file after that one would find no database.
+if (hasDocker) shared.lsTestInfra ??= start();
 
 /** An empty migrated database and an empty Redis, on containers the whole test run shares. */
 export async function testInfra() {
