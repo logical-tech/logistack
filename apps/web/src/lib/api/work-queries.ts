@@ -94,6 +94,7 @@ const part =
 		queryOptions({
 			queryKey: workKeys.projectPart(id, p),
 			queryFn: () => fn(id),
+			enabled: !!id, // "" until the project is known
 		});
 export const workHealthQuery = part("health", (id) =>
 	work().projects.health(id),
