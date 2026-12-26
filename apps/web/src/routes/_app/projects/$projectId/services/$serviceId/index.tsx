@@ -343,13 +343,13 @@ function Domains({ service: o }: { service: ServiceOverview }) {
 					{mine.map((d) => (
 						<li
 							key={d.id}
-							className="flex items-center justify-between gap-3 px-4 py-2.5"
+							className="flex flex-wrap items-center justify-between gap-x-3 px-4 py-2.5"
 						>
 							<a
 								href={`${d.https ? "https" : "http"}://${d.hostname.replace(/^\*\./, "")}${d.pathPrefix ?? ""}`}
 								target="_blank"
 								rel="noreferrer"
-								className="group inline-flex min-w-0 items-center gap-1 font-mono text-[13px] hover:underline"
+								className="group inline-flex min-w-0 flex-1 items-center gap-1 font-mono text-[13px] hover:underline"
 							>
 								<span className="truncate">{d.hostname}</span>
 								<ArrowUpRight
@@ -358,6 +358,11 @@ function Domains({ service: o }: { service: ServiceOverview }) {
 								/>
 							</a>
 							<StatusLabel meta={DOMAIN_STATUS[d.status]} className="text-xs" />
+							{d.statusMessage && (
+								<p className="mt-0.5 w-full text-xs wrap-anywhere text-bad-text">
+									{d.statusMessage}
+								</p>
+							)}
 						</li>
 					))}
 				</ul>
