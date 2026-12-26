@@ -5,6 +5,7 @@ import {
 	jsonLines,
 	managedFilters,
 	managedLabels,
+	registryAuthHeader,
 	toDockerError,
 } from "../src/index.ts";
 
@@ -75,6 +76,16 @@ test("registry credentials go only to their own registry", () => {
 	expect(
 		sent("registry.example.com.evil.io/app:1", "registry.example.com"),
 	).toBe(false);
+});
+
+test("registry credentials are padded base64url, which every engine reads", () => {
+	for (const password of ["p", "pa", "pas", "~~~???"]) {
+		const auth = { username: "u", password, serveraddress: "r.example.com" };
+		const header = registryAuthHeader(auth);
+		expect(header).toMatch(/^([\w-]{4})*([\w-]{2}==|[\w-]{3}=)?$/);
+		expect(JSON.parse(`${Buffer.from(header, "base64url")}`)).toEqual(auth);
+	}
+	expect(registryAuthHeader()).toBe("e30=");
 });
 
 test("cleanup selects only our own objects, and a race on a name is a conflict", () => {
