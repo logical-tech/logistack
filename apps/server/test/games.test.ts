@@ -80,7 +80,7 @@ describe.skipIf(!hasDocker)("game servers", () => {
 			})
 			.returning();
 		nodeId = row?.id as string;
-	});
+	}, 60_000);
 	afterAll(async () => {
 		for (const c of closers) c();
 		await h?.close();

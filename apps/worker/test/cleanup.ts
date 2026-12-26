@@ -1,9 +1,12 @@
-import { docker } from "../../../packages/db/test/infra.ts";
+import { docker, hasDocker } from "../../../packages/db/test/docker.ts";
 
 const names = (...args: string[]) =>
 	docker(...args)
 		.split("\n")
 		.filter(Boolean);
+
+/** `label:<key>` in place of a prefix stands for that label on this machine's Swarm node. */
+const LABEL = "label:";
 
 /**
  * Removes what carries this run's unique prefix and nothing else. Swarm ends its own tasks: a task's
@@ -11,6 +14,15 @@ const names = (...args: string[]) =>
  * restarts. Networks and volumes come free some time later, so it retries until nothing is left.
  */
 function sweep(prefix: string) {
+	if (prefix.startsWith(LABEL)) {
+		const self = docker("info", "--format", "{{.Swarm.NodeID}}");
+		const key = prefix.slice(LABEL.length);
+		// Fails when the label is not there, which is what we want.
+		Bun.spawnSync(["docker", "node", "update", "--label-rm", key, self], {
+			...{ stdout: "ignore", stderr: "ignore" },
+		});
+		return;
+	}
 	const swarm =
 		docker("info", "--format", "{{.Swarm.LocalNodeState}}") === "active";
 	const named = (...args: string[]) =>
@@ -60,19 +72,19 @@ if (import.meta.main) {
 	for (const prefix of left) sweep(prefix);
 }
 
-let watcher: Bun.FileSink | undefined;
+// Its own session, so what stops the run does not stop it too. Started while the file loads, not in
+// a hook: Bun kills what tests and hooks started as soon as any test times out.
+const watcher =
+	hasDocker && !import.meta.main
+		? Bun.spawn([process.execPath, import.meta.path], {
+				...{ stdin: "pipe", stdout: "ignore", stderr: "ignore" },
+				detached: true,
+			})
+		: undefined;
+watcher?.unref();
 function tell(line: string) {
-	if (!watcher) {
-		// Its own session, so what stops the run does not stop it too.
-		const p = Bun.spawn([process.execPath, import.meta.path], {
-			...{ stdin: "pipe", stdout: "ignore", stderr: "ignore" },
-			detached: true,
-		});
-		p.unref();
-		watcher = p.stdin;
-	}
-	watcher.write(`${line}\n`);
-	watcher.flush();
+	watcher?.stdin.write(`${line}\n`);
+	watcher?.stdin.flush();
 }
 
 /** Call before creating anything named with `prefix`: a killed run then leaves nothing either. */

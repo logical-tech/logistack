@@ -85,7 +85,7 @@ describe.skipIf(!hasDocker)("AI gateway", () => {
 			...as(),
 			body: { allowPrivateHosts: true },
 		});
-	});
+	}, 60_000);
 	afterAll(async () => {
 		upstream.server.stop(true);
 		await h?.close();

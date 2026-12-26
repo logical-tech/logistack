@@ -25,7 +25,7 @@ function inventory() {
 }
 
 const before = new Set(inventory());
-const tests = Bun.spawnSync(["bun", "test", ...process.argv.slice(2)], {
+const tests = Bun.spawnSync(["bun", "run", "test", ...process.argv.slice(2)], {
 	stdio: ["inherit", "inherit", "inherit"],
 });
 

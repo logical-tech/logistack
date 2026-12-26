@@ -106,7 +106,7 @@ describe.skipIf(!hasDocker)("AI agent", () => {
 			body: { name: "Doomed" },
 		});
 		projectId = prj.json.id;
-	});
+	}, 60_000);
 	afterAll(async () => {
 		model.server.stop(true);
 		await h?.close();
