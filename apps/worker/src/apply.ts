@@ -574,6 +574,10 @@ export async function waitForRollout(
 			return { ok: false, error: "service disappeared", rolledBack: false };
 		const status = svc.UpdateStatus;
 		const ours = status && status.StartedAt !== previousStart;
+		const want =
+			svc.Spec.Mode && "Replicated" in svc.Spec.Mode
+				? svc.Spec.Mode.Replicated.Replicas
+				: 1;
 		if (ours) {
 			switch (status.State) {
 				case "completed":
@@ -592,11 +596,10 @@ export async function waitForRollout(
 						rolledBack: status.State === "rollback_paused",
 					};
 			}
+		} else if (want === 0) {
+			// Nothing to start: Swarm updates no task and reports no status.
+			return { ok: true };
 		} else if (applied.created || !applied.before) {
-			const want =
-				svc.Spec.Mode && "Replicated" in svc.Spec.Mode
-					? svc.Spec.Mode.Replicated.Replicas
-					: 1;
 			const tasks = (await runningTasks(ctx, name)).filter(
 				(t) =>
 					t.Spec.ContainerSpec.Labels?.["logistack.deployment"] ===
