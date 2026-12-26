@@ -180,6 +180,23 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 		expect(await faults()).toEqual([]);
 	});
 
+	test("a backup is due at the hour of the policy's own time zone", async () => {
+		const twoHoursAgo = at(-120 * MINUTE).getUTCHours();
+		const id = await policy({
+			cron: `0 ${twoHoursAgo} * * *`,
+			timezone: "Etc/UTC",
+			updatedAt: at(-240 * MINUTE),
+		});
+		expect(await faults()).toEqual(["backup_missing Web"]);
+		// Twelve hours behind UTC, the same wall clock time is still ahead.
+		await h.deps.db
+			.update(backupPolicy)
+			.set({ timezone: "Etc/GMT+12", updatedAt: at(-240 * MINUTE) })
+			.where(eq(backupPolicy.id, id));
+		expect(await faults()).toEqual([]);
+		await h.deps.db.delete(backupPolicy).where(eq(backupPolicy.id, id));
+	});
+
 	test("deployments, schedules, monitors and domains show until they work again", async () => {
 		const { db } = h.deps;
 		const [job] = await db
@@ -329,6 +346,13 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 			.update(project)
 			.set({ organizationId: other?.id })
 			.where(eq(project.id, projectId));
+		await db.insert(monitor).values({
+			organizationId: other?.id,
+			name: "Their site",
+			kind: "http",
+			config: {},
+			status: "down",
+		} as unknown as typeof monitor.$inferInsert);
 		expect(await faults()).toEqual([]);
 	});
 });
