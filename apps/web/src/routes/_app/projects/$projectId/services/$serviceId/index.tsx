@@ -14,12 +14,18 @@ import { Button } from "@/components/ui/button";
 import { domainsQuery } from "@/lib/api/networking";
 import {
 	overviewQuery,
+	runningInstead,
 	type ServiceOverview,
 	type ServiceTask,
 } from "@/lib/api/service-ops";
 import type { ProjectId } from "@/lib/api/types";
 import { formatDuration, relativeTime, shortImage } from "@/lib/format";
-import { DOMAIN_STATUS, SERVICE_STATUS, type StatusMeta } from "@/lib/status";
+import {
+	DEPLOYMENT_STATUS,
+	DOMAIN_STATUS,
+	SERVICE_STATUS,
+	type StatusMeta,
+} from "@/lib/status";
 
 export const Route = createFileRoute(
 	"/_app/projects/$projectId/services/$serviceId/",
@@ -161,7 +167,9 @@ function Current({
 }) {
 	const d = o.current;
 	const latest = o.latest;
-	const pendingLatest = latest && latest.id !== d?.id ? latest : null;
+	// A failed one has its own notice above.
+	const pendingLatest =
+		latest && latest.id !== d?.id && latest.status !== "failed" ? latest : null;
 	const params = { projectId, serviceId: o.id };
 	return (
 		<Panel
@@ -305,6 +313,54 @@ function Domains({ service: o }: { service: ServiceOverview }) {
 	);
 }
 
+/** Why the last deployment failed and what runs instead, before anything else on the tab. */
+function FailedDeployNotice({
+	service: o,
+	projectId,
+}: {
+	service: ServiceOverview;
+	projectId: ProjectId;
+}) {
+	const d = o.latest;
+	if (d?.status !== "failed") return null;
+	return (
+		<div
+			role="status"
+			className="t-reveal flex items-start gap-3 rounded-xl bg-card px-4 py-3 shadow-card ring-1 ring-border lg:col-span-2"
+		>
+			<StatusDot meta={DEPLOYMENT_STATUS.failed} className="mt-1.5" />
+			<div className="min-w-0 flex-1">
+				<p className="text-sm font-medium">
+					The last deployment failed{" "}
+					<time dateTime={d.finishedAt ?? d.createdAt}>
+						{relativeTime(d.finishedAt ?? d.createdAt)}
+					</time>
+				</p>
+				{d.error && (
+					<p
+						className="mt-0.5 line-clamp-3 text-xs wrap-anywhere text-bad-text"
+						title={d.error}
+					>
+						{d.error}
+					</p>
+				)}
+				<p className="mt-0.5 text-xs text-muted-foreground">
+					{runningInstead(o)}
+				</p>
+			</div>
+			<Button variant="ghost" size="sm" asChild>
+				<Link
+					to="/projects/$projectId/services/$serviceId/deployments"
+					params={{ projectId, serviceId: o.id }}
+					search={{ d: d.id }}
+				>
+					View log
+				</Link>
+			</Button>
+		</div>
+	);
+}
+
 const CRASH_LOOP: StatusMeta = { label: "Crash loop", tone: "bad" };
 
 /** Quiet on purpose: the replicas below already show the failing tasks in red. */
@@ -356,6 +412,7 @@ function OverviewTab() {
 	if (!service) return null;
 	return (
 		<div className="t-reveal grid gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+			<FailedDeployNotice service={service} projectId={projectId} />
 			<CrashLoopNotice service={service} projectId={projectId} />
 			<div className="grid content-start gap-6">
 				<Replicas tasks={service.status.tasks} />

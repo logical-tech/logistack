@@ -110,6 +110,18 @@ export const overviewQuery = (id: ServiceId) =>
 		refetchInterval: 5_000,
 	});
 
+/** After a failed deployment: what the service runs instead. */
+export const runningInstead = (
+	o: Pick<ServiceOverview, "current" | "status">,
+) =>
+	!o.current
+		? "No version of this service has deployed successfully yet."
+		: o.status.observed === "running"
+			? "The version before it is still running."
+			: o.status.observed === "stopped"
+				? "The service is stopped."
+				: "Fewer replicas are running than the service asks for.";
+
 export const isRunning = (d: Pick<DeploymentRow, "status">) =>
 	DEPLOYMENT_STATUS[d.status].live === true;
 
