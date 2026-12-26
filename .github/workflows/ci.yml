@@ -96,7 +96,6 @@ jobs:
   smoke:
     name: Install and update smoke test
     needs: changes
-    if: needs.changes.outputs.smoke == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
