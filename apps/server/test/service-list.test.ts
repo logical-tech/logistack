@@ -13,7 +13,7 @@ import { type Harness, hasDocker, startHarness } from "./harness.ts";
 describe.skipIf(!hasDocker)("listServices", () => {
 	let h: Harness;
 	beforeAll(async () => {
-		h = await startHarness({ area: "svclist", label: "svclist" });
+		h = await startHarness();
 	}, 120_000);
 	afterAll(() => h?.close());
 

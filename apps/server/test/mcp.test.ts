@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { hasDocker, startWorld, type World } from "./harness.ts";
 
 type Tool = {
+	description: string;
 	name: string;
 	annotations: { destructiveHint: boolean };
 	inputSchema: { required?: string[] };
@@ -135,11 +136,17 @@ describe.skipIf(!hasDocker)("MCP", () => {
 			"member_delete",
 			"backup_policy_delete",
 			"database_drop",
+			"storage_object_delete",
 			"database_restore",
 			"backup_run_restore",
 			"deployment_rollback",
 		])
 			expect(names).toContain(name);
+		// An agent has only the description to go by when it asks its user.
+		for (const kind of ["service", "stack", "environment", "project"])
+			expect(
+				guarded.find((t) => t.name === `${kind}_delete`)?.description,
+			).toContain("backups can no longer be restored");
 		const ran: string[] = [];
 		for (const t of guarded) {
 			const args = Object.fromEntries(

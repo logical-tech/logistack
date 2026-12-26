@@ -549,7 +549,7 @@ export const services = router()
 				security,
 				summary: "Delete a service",
 				description:
-					"Removes the desired state. Docker objects labelled with this service are garbage-collected by the reconciler.",
+					"Removes the desired state. Docker objects labelled with this service are garbage-collected by the reconciler. Its backup policies go too, and with them the only key LogiStack has for its encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("service"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },

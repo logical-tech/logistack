@@ -30,10 +30,10 @@ const argvOf = (script: string) => {
 		"pg_dump pg_dumpall pg_restore psql mysqldump mysql mariadb-dump mariadb mongodump mongorestore mongosh redis-cli";
 	const stubs = tools
 		.split(" ")
-		.map((t) => `${t}() { printf '%s\\n' "${t} $*" >&2; }`)
+		.map((t) => `${t}() { printf '%s\\n' "${t} $*" >&9; }`)
 		.join("\n");
 	const p = Bun.spawnSync(
-		["bash", "-c", `exec() { "$@"; }\n${stubs}\n${script}`],
+		["bash", "-c", `exec 9>&2\nexec() { "$@"; }\n${stubs}\n${script}`],
 		{
 			stdin: new Uint8Array(),
 			stdout: "ignore",
@@ -71,7 +71,9 @@ test("dump, restore and upgrade tools never get a password as an argument", () =
 		expect(argv).not.toContain("hunter2");
 	}
 	expect(argvOf(dumpScript("postgres"))).toContain("pg_dump -Fc -U app -d app");
-	expect(argvOf(restoreScript("postgres"))).toContain("--clean --if-exists");
+	expect(argvOf(restoreScript("postgres"))).toContain(
+		"--single-transaction --clean --if-exists",
+	);
 	expect(argvOf(restoreScript("mongo"))).toContain("--drop");
 	for (const engine of ["redis", "libsql"] as const)
 		expect(() => restoreScript(engine)).toThrow("restore the volume instead");

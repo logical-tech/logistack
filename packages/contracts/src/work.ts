@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PermissionAction } from "./enums.ts";
+import { partialOf } from "./patch.ts";
 import { ServiceIcon } from "./service-icon.ts";
 
 /**
@@ -597,7 +598,7 @@ export const WorkViewCreate = z.object({
 export type WorkViewCreate = z.input<typeof WorkViewCreate>;
 export const WorkViewPatch = z.object({
 	name: z.string().trim().min(1).max(100).optional(),
-	config: WorkViewConfig.partial().optional(),
+	config: partialOf(WorkViewConfig).optional(),
 	isDefault: z.boolean().optional(),
 });
 export type WorkViewPatch = z.input<typeof WorkViewPatch>;

@@ -5,6 +5,7 @@ import { backupSchedulerId } from "@logistack/contracts";
 import { encrypt } from "@logistack/core";
 import {
 	backupPolicy,
+	backupRun,
 	instanceSettings,
 	mount,
 	node,
@@ -51,52 +52,10 @@ const COUNT = "select count(*) || '|' || sum(total) from orders";
 const mongosh = (js: string) =>
 	`mongosh --quiet -u root -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin shop --eval '${js}'`;
 
-/** That image declares a volume, which a removed job container leaves behind: collects them. */
-function anonymousVolumes(tag: string) {
-	const events = Bun.spawn(
-		[
-			...["docker", "events", "--filter", "event=create"],
-			...["--filter", "event=mount", "--format", "{{json .}}"],
-		],
-		{ stdout: "pipe", stderr: "ignore" },
-	);
-	const mounts: { volume: string; container: string }[] = [];
-	const ours = new Set<string>();
-	const read = (async () => {
-		let rest = "";
-		for await (const chunk of events.stdout.pipeThrough(
-			new TextDecoderStream(),
-		)) {
-			const lines = (rest + chunk).split("\n");
-			rest = lines.pop() ?? "";
-			for (const line of lines) {
-				const { Type, Actor } = JSON.parse(line);
-				if (Type === "volume" && /^[0-9a-f]{64}$/.test(Actor.ID))
-					mounts.push({
-						volume: Actor.ID,
-						container: Actor.Attributes.container,
-					});
-				if (Actor.Attributes["logistack.test"] === tag) ours.add(Actor.ID);
-			}
-		}
-	})();
-	return async () => {
-		events.kill();
-		await read;
-		for (const m of mounts)
-			if (ours.has(m.container))
-				Bun.spawnSync(["docker", "volume", "rm", m.volume], {
-					stdout: "ignore",
-					stderr: "ignore",
-				});
-	};
-}
-
 describe.skipIf(!hasSwarm)("backups", () => {
 	let t: TestWorker;
 	let agent: Awaited<ReturnType<typeof startAgent>>;
 	let destinationId: string;
-	let removeVolumes: (() => Promise<void>) | undefined;
 	const events: string[] = [];
 
 	const sql = (serviceId: string, query: string) => psql(t, serviceId, query);
@@ -114,6 +73,22 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				} as typeof backupPolicy.$inferInsert)
 				.returning(),
 		);
+	/** The same MinIO under another bucket or prefix. */
+	const anotherDestination = async (
+		where: Partial<typeof s3Destination.$inferInsert>,
+	) => {
+		const [minio] = await t.db
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.id, destinationId));
+		if (!minio) throw new Error("no destination");
+		return id(
+			await t.db
+				.insert(s3Destination)
+				.values({ ...minio, id: undefined, ...where })
+				.returning(),
+		);
+	};
 	const run = async (
 		policyId: string,
 		kind: "backup" | "restore" | "verify" = "backup",
@@ -155,7 +130,6 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			swarm: true,
 			env: { LS_BACKUP_TOOLS_IMAGE: PG, LS_SCHEDULE_OUTPUT_LIMIT: "2000" },
 		});
-		removeVolumes = anonymousVolumes(t.tag);
 		const name = `${t.prefix}minio`;
 		docker(
 			...["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::9000"],
@@ -205,7 +179,6 @@ describe.skipIf(!hasSwarm)("backups", () => {
 	afterAll(async () => {
 		await agent?.stop();
 		await t?.stop();
-		await removeVolumes?.();
 	}, 60_000);
 
 	test.concurrent("an encrypted dump restores the data into the database it came from", async () => {
@@ -252,6 +225,55 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			error: "this backup is encrypted but its policy has no key",
 		});
 		expect(await sql(orders, "select count(*) from orders")).toBe("10");
+	}, 60_000);
+
+	test.concurrent("a backup restores and verifies after its policy moved to another destination", async () => {
+		const orders = await database();
+		const policy = await addPolicy(orders);
+		const done = await run(policy);
+		await t.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: await anotherDestination({ prefix: "new" }) })
+			.where(eq(backupPolicy.id, policy));
+		await sql(orders, "delete from orders");
+		expect(await run(policy, "verify")).toMatchObject({
+			...{ status: "succeeded", error: null },
+		});
+		expect(
+			await run(policy, "restore", { sourceRunId: done.id }),
+		).toMatchObject({ status: "succeeded", error: null });
+		expect(await sql(orders, COUNT)).toBe("1000|1001000");
+	}, 60_000);
+
+	test.concurrent("a damaged dump leaves the live data as it was", async () => {
+		const orders = await database();
+		const policy = await addPolicy(orders);
+		const done = await run(policy);
+		await sql(orders, "update orders set total = 0");
+		const bytes = await stored(done.objectKey);
+		const dest = await openDestination(t.ctx, destinationId);
+		await dest.upload(
+			done.objectKey ?? "",
+			new Blob([bytes.slice(0, bytes.length - 2000)]).stream(),
+			{},
+		);
+		const restore = () => run(policy, "restore", { sourceRunId: done.id });
+		expect(await restore()).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("checksum does not match"),
+		});
+		expect(await sql(orders, COUNT)).toBe("1000|0");
+
+		// Written damaged in the first place, so the checksum agrees.
+		await t.db
+			.update(backupRun)
+			.set({ checksum: null })
+			.where(eq(backupRun.id, done.id));
+		expect(await restore()).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("pg_restore"),
+		});
+		expect(await sql(orders, COUNT)).toBe("1000|0");
 	}, 60_000);
 
 	const engines = {
@@ -506,12 +528,30 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			"before",
 		);
 
-		// A failed restore still hands the service back.
+		// A damaged archive is found before the volume is emptied.
+		await write("live");
+		const bytes = await stored(done.objectKey);
 		const dest = await openDestination(t.ctx, destinationId);
-		await dest.upload(done.objectKey ?? "", new Blob(["junk"]).stream(), {});
+		await dest.upload(
+			done.objectKey ?? "",
+			new Blob([bytes.slice(0, bytes.length - 20)]).stream(),
+			{},
+		);
 		expect(
 			await run(policy, "restore", { sourceRunId: done.id }),
 		).toMatchObject({ status: "failed" });
+		expect(docker("exec", await containerOf(t, app), "cat", "/files/a")).toBe(
+			"live",
+		);
+
+		// A backup that fails still hands the service back.
+		const nowhere = await anotherDestination({ bucket: "missing" });
+		await t.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: nowhere })
+			.where(eq(backupPolicy.id, policy));
+		const [refused] = await Promise.all([run(policy), pause()]);
+		expect(refused).toMatchObject({ status: "failed" });
 		expect(await replicas()).toBe(1);
 	}, 60_000);
 
@@ -540,6 +580,12 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				"skipped",
 				"succeeded",
 			]);
+
+			const ran = twice.find((r) => r?.status === "succeeded");
+			// Delivered again after it finished: the script does not run twice.
+			expect(
+				await runner.process({ scheduleId: forbid, runId: ran?.id }),
+			).toMatchObject({ output: ran?.output, finishedAt: ran?.finishedAt });
 
 			const replace = await add("replace", "sleep 20");
 			const first = runner.process({ scheduleId: replace });

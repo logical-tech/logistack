@@ -12,16 +12,15 @@ import {
 } from "@logistack/db";
 import { DockerError } from "@logistack/docker";
 import { eq } from "drizzle-orm";
+import { hasDocker, testInfra } from "../../../packages/db/test/infra.ts";
 import { type Bus, createBus } from "../src/bus.ts";
 import { loadConfig } from "../src/config.ts";
 import type { Ctx } from "../src/ctx.ts";
 import { deployingServices } from "../src/deploy.ts";
 import { envNetworkName, svcName } from "../src/load.ts";
 import { reconcilePass } from "../src/reconcile.ts";
-import { hasDocker, startMonInfra } from "./monitoring-harness.ts";
 
 describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
-	let infra: Awaited<ReturnType<typeof startMonInfra>>;
 	let db: Db;
 	let bus: Bus;
 	let ctx: Ctx;
@@ -119,7 +118,7 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 	}
 
 	beforeAll(async () => {
-		infra = await startMonInfra();
+		const infra = await testInfra();
 		db = createDb(infra.databaseUrl);
 		bus = await createBus(infra.redisUrl);
 		const cfg = loadConfig({
@@ -145,7 +144,6 @@ describe.skipIf(!hasDocker)("reconcile and autoscale queries", () => {
 	afterAll(async () => {
 		bus?.close();
 		await db?.$client.end();
-		await infra?.stop();
 	});
 
 	test("a pass checks each environment's network once and restores one removed meanwhile", async () => {

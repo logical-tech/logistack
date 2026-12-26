@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { LostKeysWarning } from "@/components/backups/lost-keys-warning";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Field } from "@/components/field";
 import { StackGlyph } from "@/components/service/service-icon";
@@ -278,6 +279,7 @@ export function StackHeader({
 					})
 				}
 			>
+				<LostKeysWarning serviceIds={services.map((s) => s.id)} />
 				<Field
 					id="stack-delete-confirm"
 					label={`Type ${stack.name} to confirm`}

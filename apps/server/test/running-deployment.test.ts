@@ -16,7 +16,7 @@ describe.skipIf(!hasDocker)("what a service runs", () => {
 		h.call(method, path, { headers: { cookie }, body });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "runs", label: "runs" });
+		h = await startHarness();
 		await call("POST", "/api/setup", setupBody);
 		cookie = await h.signIn(owner.email, owner.password);
 		const project = (await call("POST", "/api/projects", { name: "Shop" }))

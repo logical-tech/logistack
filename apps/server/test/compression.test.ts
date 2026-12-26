@@ -22,7 +22,7 @@ describe.skipIf(!hasDocker)("JSON compression", () => {
 	const gzip = { "accept-encoding": "gzip" };
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "gzip", label: "gzip" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 	}, 120_000);

@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
+import { LostKeysWarning } from "@/components/backups/lost-keys-warning";
 import { Field } from "@/components/field";
 import { Panel } from "@/components/panel";
 import { DeployTriggers } from "@/components/service/deploy-triggers";
@@ -442,6 +443,7 @@ function DangerZone({
 							confirm.
 						</DialogDescription>
 					</DialogHeader>
+					<LostKeysWarning serviceIds={[o.id]} />
 					<Input
 						value={typed}
 						onChange={(e) => setTyped(e.target.value)}

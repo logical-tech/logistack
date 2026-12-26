@@ -347,14 +347,17 @@ async function runDeployment(
 					deploymentId: d.id,
 				},
 			);
+		// Swarm forgets the spec it rolled back, so the time of the update tells it was ours.
+		const update = current?.UpdateStatus;
 		if (
-			current &&
-			label(current.PreviousSpec) === d.id &&
-			current.UpdateStatus?.State.startsWith("rollback")
+			d.status === "deploying" &&
+			d.startedAt &&
+			update?.State.startsWith("rollback") &&
+			new Date(update.StartedAt ?? 0) >= d.startedAt
 		)
 			return {
 				ok: false,
-				error: `rolled back: ${current.UpdateStatus.Message ?? ""}`.trim(),
+				error: `rolled back: ${update.Message ?? ""}`.trim(),
 				rolledBack: true,
 			};
 		// Plugin deploy gates: after the resume checks, so an applied rollout is never asked again.

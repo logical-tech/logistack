@@ -83,7 +83,7 @@ describe.skipIf(!hasDocker)("what Home says is broken", () => {
 	});
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "homefaults", label: "homefaults" });
+		h = await startHarness();
 		organizationId = (await h.call("POST", "/api/setup", { body: setupBody }))
 			.json.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

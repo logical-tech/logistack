@@ -21,6 +21,7 @@ import {
 	IdParam,
 	json,
 	Name,
+	patchOf,
 	router,
 	security,
 } from "../openapi.ts";
@@ -92,10 +93,7 @@ const ScheduleFields = z.object({
 	enabled: z.boolean().default(true),
 });
 
-const SchedulePatch = ScheduleFields.partial().refine(
-	(o) => Object.keys(o).length > 0,
-	"nothing to update",
-);
+const SchedulePatch = patchOf(ScheduleFields);
 
 /** Kept in step with the worker's LS_SCHEDULE_OUTPUT_LIMIT default; shown next to a capped run. */
 const OUTPUT_LIMIT_BYTES = 1024 * 1024;

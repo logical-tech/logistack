@@ -218,7 +218,8 @@ describe.skipIf(!hasSwarm)("deployments on a real Swarm", () => {
 		expect(await get(3)).toBe("good \n");
 		expect(await liveDeployment(app)).toBe(good.id);
 
-		// A worker that died before writing that down comes to the same end.
+		// A worker that died before writing that down comes to the same end, without trying it again.
+		const version = (await t.live(app)).Version.Index;
 		await t.db
 			.update(deployment)
 			.set({ status: "deploying", error: null, finishedAt: null })
@@ -232,15 +233,39 @@ describe.skipIf(!hasSwarm)("deployments on a real Swarm", () => {
 		const resumed = await t.finished(d.id);
 		expect(resumed.status).toBe("failed");
 		expect(resumed.error).toStartWith("rolled back");
-		expect(await liveDeployment(app)).toBe(good.id);
+		expect((await t.live(app)).Version.Index).toBe(version);
 	}, 60_000);
 
-	test.concurrent("a first deployment that keeps crashing fails with the reason", async () => {
-		const app = await t.addService(webApp({ command: ["sh", "-c", "exit 4"] }));
-		expect(await t.deploy(app)).toMatchObject({
-			status: "failed",
-			error: expect.stringContaining("tasks keep failing"),
-		});
+	test.concurrent("a service scaled to zero deploys, and so does its next version", async () => {
+		const app = await t.addService(webApp({ replicas: 0 }));
+		expect(await t.deploy(app)).toMatchObject({ status: "healthy" });
+		const next = await t.deploy(app);
+		expect(next).toMatchObject({ status: "healthy", error: null });
+		expect(await liveDeployment(app)).toBe(next.id);
+	}, 60_000);
+
+	test.concurrent.each([
+		["cannot start", ["/missing"]],
+		["exits at once", ["sh", "-c", "exit 4"]],
+		["exits after a moment", ["sh", "-c", "sleep 2; exit 4"]],
+		["finishes instead of staying up", ["sh", "-c", "sleep 1"]],
+	])(
+		"a first deployment whose container %s fails with the reason",
+		async (_, command) => {
+			const app = await t.addService(webApp({ command }));
+			expect(await t.deploy(app)).toMatchObject({
+				status: "failed",
+				error: expect.stringContaining("tasks keep failing"),
+			});
+		},
+		60_000,
+	);
+
+	test.concurrent("a container that is meant to run once and end counts as deployed", async () => {
+		const app = await t.addService(
+			webApp({ command: ["sh", "-c", "sleep 1"], restart: "on-failure" }),
+		);
+		expect(await t.deploy(app)).toMatchObject({ status: "healthy" });
 	}, 60_000);
 
 	test.concurrent("a database keeps its data when it is deployed again", async () => {

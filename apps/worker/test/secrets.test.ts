@@ -5,6 +5,7 @@ import {
 	encrypt,
 	loadMasterKeys,
 } from "@logistack/core";
+import * as db from "@logistack/db";
 import {
 	envVar,
 	instanceSettings,
@@ -16,14 +17,15 @@ import {
 	secretVersion,
 	sshKey,
 } from "@logistack/db";
-import { eq } from "drizzle-orm";
+import { eq, getTableName, is } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import {
 	recheckExternalSecrets,
 	resolveExternalSecrets,
 } from "../src/external-secrets.ts";
 import { startWorker } from "../src/index.ts";
 import { loadService } from "../src/load.ts";
-import { rotateMasterKey } from "../src/master-key.ts";
+import { rotateMasterKey, v1Columns } from "../src/master-key.ts";
 import {
 	convertLegacySecrets,
 	createSecret,
@@ -41,6 +43,17 @@ import {
 } from "./harness.ts";
 
 const secretRef = (secret: string) => `\${{ secrets.${secret} }}`;
+
+test("every encrypted column is in the master key rotation", () => {
+	const covered = new Set(v1Columns.map((c) => c.value));
+	const missing = Object.values(db)
+		.filter((table) => is(table, PgTable))
+		.flatMap((table) => getTableConfig(table).columns)
+		.filter((c) => c.name.endsWith("_encrypted") && !covered.has(c))
+		.map((c) => `${getTableName(c.table)}.${c.name}`);
+	// Under the organization's data key, which the rotation wraps again.
+	expect(missing).toEqual(["secret_version.value_encrypted"]);
+});
 
 describe.skipIf(!hasDocker)("secrets", () => {
 	let t: TestWorker;

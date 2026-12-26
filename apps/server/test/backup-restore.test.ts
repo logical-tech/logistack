@@ -192,6 +192,56 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		expect(await decrypt(w.deps.masterKey, await sealed())).toBe(fresh);
 	});
 
+	test("a policy that moves keeps its earlier backups where they are", async () => {
+		const p = await policy();
+		const run = await finished(p.id);
+		const pruned = await finished(p.id, { prunedAt: new Date() });
+		const [from] = await w.db
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.id, bucket));
+		const old = "s3d_old";
+		await w.db
+			.insert(s3Destination)
+			.values({ ...(from as typeof s3Destination.$inferInsert), id: old });
+		const move = (s3DestinationId: string) =>
+			w.ok("owner", "PATCH", `/backup-policies/${p.id}`, { s3DestinationId });
+		await w.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: old })
+			.where(eq(backupPolicy.id, p.id));
+		await move(bucket);
+		const [row] = await w.db
+			.select()
+			.from(backupRun)
+			.where(eq(backupRun.id, run));
+		expect(row?.s3DestinationId).toBe(old);
+		for (const path of ["s3-destinations", "backup-destinations"])
+			expect(await w.as("owner", "DELETE", `/${path}/${old}`)).toMatchObject({
+				status: 409,
+				text: expect.stringContaining("1 earlier backup is stored here"),
+			});
+		await w.db.delete(backupRun).where(eq(backupRun.id, run));
+		await w.ok("owner", "DELETE", `/backup-destinations/${old}`);
+		expect(await w.db.$count(backupRun, eq(backupRun.id, pruned))).toBe(1);
+	});
+
+	test("a policy is not deleted while its key is the only way to its backups", async () => {
+		const p = await policy({ encrypt: true });
+		const run = await finished(p.id, { objectKey: "orders/1.dump.age" });
+		const remove = () => w.as("owner", "DELETE", `/backup-policies/${p.id}`);
+		expect(await remove()).toMatchObject({
+			status: 409,
+			text: expect.stringContaining("turn the policy off instead"),
+		});
+		expect(await w.db.$count(backupPolicy, eq(backupPolicy.id, p.id))).toBe(1);
+		await w.db
+			.update(backupRun)
+			.set({ prunedAt: new Date() })
+			.where(eq(backupRun.id, run));
+		expect((await remove()).status).toBe(204);
+	});
+
 	test("of two people turning encryption on at once, one is told to reload", async () => {
 		const p = await policy();
 		const [lock, both] = [Promise.withResolvers<void>(), [] as unknown[]];
@@ -422,6 +472,54 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 				})
 			).status,
 		).toBe(404);
+	});
+
+	const saved = [
+		[
+			"/schedules",
+			{
+				...{ name: "Report", cron: "0 4 * * *", script: "true" },
+				...{ timezone: "Europe/Rome", timeoutS: 60, concurrency: "allow" },
+				...{ notifyOnFailure: false, enabled: false },
+				target: { kind: "ephemeral", image: "debian:12" },
+			},
+		],
+		["/service-accounts", { name: "Robot", role: "admin" }],
+		[
+			"/status-pages",
+			{
+				...{ title: "Status", slug: "acme-status", description: "All of it" },
+				...{ historyDays: 30, published: false },
+				theme: { accent: "#112233", appearance: "dark" },
+			},
+		],
+	] as const;
+	test.each(saved)(
+		"editing one field of %s leaves the others",
+		async (path, body) => {
+			const { id } = await w.ok("owner", "POST", path, { ...body });
+			const read = async () =>
+				(await w.ok("owner", "GET", path)).find(
+					(r: { id: string }) => r.id === id,
+				);
+			expect(await read()).toMatchObject(body);
+			const edit = { ["name" in body ? "name" : "title"]: "Renamed" };
+			await w.ok("owner", "PATCH", `${path}/${id}`, edit);
+			expect(await read()).toMatchObject({ ...body, ...edit });
+		},
+	);
+
+	test("changing one setting of a Work view leaves the others", async () => {
+		const config = { groupBy: "assignee", showClosed: true };
+		const project = await w.project("owner", "Viewed");
+		const views = `/work/projects/${project.id}/views`;
+		const { id } = await w.ok("owner", "POST", views, {
+			...{ name: "Mine", kind: "table", config },
+		});
+		const edited = await w.ok("owner", "PATCH", `/work/views/${id}`, {
+			config: { showSubtasks: "flat" },
+		});
+		expect(edited.config).toMatchObject({ ...config, showSubtasks: "flat" });
 	});
 
 	test("what is saved with a cron runs by it, in its time zone, until it is switched off or deleted", async () => {

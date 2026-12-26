@@ -147,6 +147,29 @@ describe.skipIf(!hasDocker)("against a real engine", () => {
 		});
 	}, 60_000);
 
+	test("a throwaway container takes its anonymous volume with it, only when asked", async () => {
+		const left = async (volumes?: boolean) => {
+			const { Id } = await docker.containers.create(name(`vol-${volumes}`), {
+				...{ Image: IMAGE, Cmd: ["true"], Labels: labels },
+				HostConfig: { Mounts: [{ Type: "volume", Source: "", Target: "/v" }] },
+			});
+			const [mount] = (
+				(await docker.containers.inspect(Id)) as unknown as {
+					Mounts: { Name: string }[];
+				}
+			).Mounts;
+			const volume = mount?.Name ?? "";
+			expect(volume).toMatch(/^[0-9a-f]{64}$/);
+			await docker.containers.remove(Id, true, volumes);
+			return docker.volumes.remove(volume).then(
+				() => true,
+				() => false,
+			);
+		};
+		expect(await left()).toBe(true);
+		expect(await left(true)).toBe(false);
+	});
+
 	test("logs keep stdout and stderr apart, and following stops on abort", async () => {
 		const logs = await until("both lines", async () => {
 			const t = await text(await docker.containers.logs(ctr));

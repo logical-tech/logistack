@@ -68,11 +68,14 @@ export function dumpScript(engine: DatabaseEngine): string {
 	}
 }
 
-/** Reads a dump on stdin into the service's own database, replacing what it holds. */
+/**
+ * Reads a dump on stdin into the service's own database, replacing what it holds. Postgres does it
+ * in one transaction, so a bad dump leaves the live data as it was.
+ */
 export function restoreScript(engine: DatabaseEngine): string {
 	switch (engine) {
 		case "postgres":
-			return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --clean --if-exists -U ${pgUser} -d ${pgDb}`;
+			return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec pg_restore --single-transaction --clean --if-exists -U ${pgUser} -d ${pgDb}`;
 		case "mysql":
 			return `set -e\n${myCnf("MYSQL_ROOT_PASSWORD")}\nmysql --defaults-extra-file="$cnf"`;
 		case "mariadb":
@@ -109,11 +112,19 @@ export function upgradeDumpScript(engine: DatabaseEngine): string {
 
 /**
  * Reads `upgradeDumpScript` output into a fresh instance initialised with the same credentials.
- * Postgres replays SQL and goes on past errors: the superuser role it recreates already exists.
+ * Postgres replays SQL, which recreates the superuser role and the database the instance already
+ * made; any other error fails the copy.
  */
 export function upgradeRestoreScript(engine: DatabaseEngine): string {
 	if (engine === "postgres")
-		return `set -e\nexport PGPASSWORD="$POSTGRES_PASSWORD"\nexec psql -q -U ${pgUser} -d postgres >/dev/null`;
+		return `set -e
+export PGPASSWORD="$POSTGRES_PASSWORD"
+user=${pgUser} db=${pgDb}
+errors=$(psql -q -U "$user" -d postgres 2>&1 >/dev/null |
+  grep -E '^(ERROR|FATAL|PANIC|psql: error): ' |
+  grep -vxF -e "ERROR:  role \\"$user\\" already exists" -e "ERROR:  database \\"$db\\" already exists" |
+  sed -n 1,5p)
+[ -z "$errors" ] || { printf '%s\\n' "$errors" >&2; exit 1; }`;
 	return restoreScript(engine);
 }
 
