@@ -321,7 +321,7 @@ describe.skipIf(!hasDocker)("templates API", () => {
 		expect(last?.diff).toEqual({
 			templateId: TEMPLATE,
 			name: "stats",
-			inputs: ["mainDomain", "dbPassword"],
+			inputNames: ["mainDomain", "dbPassword"],
 		});
 		expect(JSON.stringify(audits)).not.toContain("chosen-by-me-123");
 	});
