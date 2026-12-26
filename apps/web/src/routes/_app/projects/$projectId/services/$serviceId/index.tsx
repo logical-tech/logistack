@@ -1,3 +1,5 @@
+import type { DatabaseEngine } from "@logistack/contracts";
+import { connectionUri, DATABASE_PORTS } from "@logistack/core/db-access";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, GitCommitHorizontal, Globe, Plus } from "lucide-react";
@@ -11,15 +13,22 @@ import {
 	StatusLabel,
 } from "@/components/status";
 import { Button } from "@/components/ui/button";
+import { loginQuery } from "@/lib/api/database-ops";
 import { domainsQuery } from "@/lib/api/networking";
 import {
 	overviewQuery,
+	runningInstead,
 	type ServiceOverview,
 	type ServiceTask,
 } from "@/lib/api/service-ops";
 import type { ProjectId } from "@/lib/api/types";
 import { formatDuration, relativeTime, shortImage } from "@/lib/format";
-import { DOMAIN_STATUS, SERVICE_STATUS, type StatusMeta } from "@/lib/status";
+import {
+	DEPLOYMENT_STATUS,
+	DOMAIN_STATUS,
+	SERVICE_STATUS,
+	type StatusMeta,
+} from "@/lib/status";
 
 export const Route = createFileRoute(
 	"/_app/projects/$projectId/services/$serviceId/",
@@ -161,7 +170,9 @@ function Current({
 }) {
 	const d = o.current;
 	const latest = o.latest;
-	const pendingLatest = latest && latest.id !== d?.id ? latest : null;
+	// A failed one has its own notice above.
+	const pendingLatest =
+		latest && latest.id !== d?.id && latest.status !== "failed" ? latest : null;
 	const params = { projectId, serviceId: o.id };
 	return (
 		<Panel
@@ -254,6 +265,70 @@ function Current({
 	);
 }
 
+/** The question after creating a database: what an app puts in its variables to reach it. */
+function Connect({
+	service: o,
+	engine,
+	projectId,
+}: {
+	service: ServiceOverview;
+	engine: DatabaseEngine;
+	projectId: ProjectId;
+}) {
+	const { data: login, isError } = useQuery(loginQuery(o.id));
+	if (isError) return null;
+	const passwordKey = login?.passwordKey;
+	const port = DATABASE_PORTS[engine];
+	const uri = !login
+		? ""
+		: engine === "libsql"
+			? `http://${o.slug}:${port}` // libsql:// means TLS, which it has none of
+			: connectionUri({
+					engine,
+					host: o.slug,
+					port,
+					user: login.user,
+					password: login.passwordKey,
+					database: login.database,
+					tls: false,
+				});
+	return (
+		<Panel title="Connect" id="connect">
+			<div className="grid gap-3 px-4 py-4">
+				<div className="flex min-w-0 items-start gap-1">
+					<code className="min-w-0 font-mono text-[13px] wrap-anywhere">
+						{uri || "\u00a0"}
+					</code>
+					<CopyButton
+						value={uri}
+						label="Copy connection string"
+						className="-my-1.5 shrink-0"
+					/>
+				</div>
+				<p className="text-sm text-pretty text-muted-foreground">
+					Services in this environment connect with this address. Save it as a
+					secret on the app, for example <Code>DATABASE_URL</Code>,{" "}
+					{engine === "libsql" ? "with" : "and replace"}{" "}
+					<Code>{passwordKey}</Code>{" "}
+					{engine === "libsql" ? "as its auth token" : "with the value"} from{" "}
+					<Link
+						to="/projects/$projectId/services/$serviceId/environment"
+						params={{ projectId, serviceId: o.id }}
+						className="text-foreground underline underline-offset-4"
+					>
+						Environment
+					</Link>
+					. The app reads it from its next deployment.
+				</p>
+			</div>
+		</Panel>
+	);
+}
+
+const Code = ({ children }: { children: ReactNode }) => (
+	<code className="font-mono text-xs text-foreground">{children}</code>
+);
+
 function Domains({ service: o }: { service: ServiceOverview }) {
 	const { data } = useQuery(domainsQuery);
 	const mine = data?.filter((d) => d.service.id === o.id);
@@ -282,13 +357,13 @@ function Domains({ service: o }: { service: ServiceOverview }) {
 					{mine.map((d) => (
 						<li
 							key={d.id}
-							className="flex items-center justify-between gap-3 px-4 py-2.5"
+							className="flex flex-wrap items-center justify-between gap-x-3 px-4 py-2.5"
 						>
 							<a
 								href={`${d.https ? "https" : "http"}://${d.hostname.replace(/^\*\./, "")}${d.pathPrefix ?? ""}`}
 								target="_blank"
 								rel="noreferrer"
-								className="group inline-flex min-w-0 items-center gap-1 font-mono text-[13px] hover:underline"
+								className="group inline-flex min-w-0 flex-1 items-center gap-1 font-mono text-[13px] hover:underline"
 							>
 								<span className="truncate">{d.hostname}</span>
 								<ArrowUpRight
@@ -297,11 +372,64 @@ function Domains({ service: o }: { service: ServiceOverview }) {
 								/>
 							</a>
 							<StatusLabel meta={DOMAIN_STATUS[d.status]} className="text-xs" />
+							{d.statusMessage && (
+								<p className="mt-0.5 w-full text-xs wrap-anywhere text-bad-text">
+									{d.statusMessage}
+								</p>
+							)}
 						</li>
 					))}
 				</ul>
 			)}
 		</Panel>
+	);
+}
+
+/** Why the last deployment failed and what runs instead, before anything else on the tab. */
+function FailedDeployNotice({
+	service: o,
+	projectId,
+}: {
+	service: ServiceOverview;
+	projectId: ProjectId;
+}) {
+	const d = o.latest;
+	if (d?.status !== "failed") return null;
+	return (
+		<div
+			role="status"
+			className="t-reveal flex items-start gap-3 rounded-xl bg-card px-4 py-3 shadow-card ring-1 ring-border lg:col-span-2"
+		>
+			<StatusDot meta={DEPLOYMENT_STATUS.failed} className="mt-1.5" />
+			<div className="min-w-0 flex-1">
+				<p className="text-sm font-medium">
+					The last deployment failed{" "}
+					<time dateTime={d.finishedAt ?? d.createdAt}>
+						{relativeTime(d.finishedAt ?? d.createdAt)}
+					</time>
+				</p>
+				{d.error && (
+					<p
+						className="mt-0.5 line-clamp-3 text-xs wrap-anywhere text-bad-text"
+						title={d.error}
+					>
+						{d.error}
+					</p>
+				)}
+				<p className="mt-0.5 text-xs text-muted-foreground">
+					{runningInstead(o)}
+				</p>
+			</div>
+			<Button variant="ghost" size="sm" asChild>
+				<Link
+					to="/projects/$projectId/services/$serviceId/deployments"
+					params={{ projectId, serviceId: o.id }}
+					search={{ d: d.id }}
+				>
+					View log
+				</Link>
+			</Button>
+		</div>
 	);
 }
 
@@ -356,8 +484,16 @@ function OverviewTab() {
 	if (!service) return null;
 	return (
 		<div className="t-reveal grid gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+			<FailedDeployNotice service={service} projectId={projectId} />
 			<CrashLoopNotice service={service} projectId={projectId} />
 			<div className="grid content-start gap-6">
+				{service.spec.kind === "database" && (
+					<Connect
+						service={service}
+						engine={service.spec.engine}
+						projectId={projectId}
+					/>
+				)}
 				<Replicas tasks={service.status.tasks} />
 				<Current service={service} projectId={projectId} />
 			</div>

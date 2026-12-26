@@ -1,0 +1,2 @@
+ALTER TABLE "backup_run" ADD COLUMN "s3_destination_id" text;--> statement-breakpoint
+ALTER TABLE "backup_run" ADD CONSTRAINT "backup_run_s3_destination_id_s3_destination_id_fk" FOREIGN KEY ("s3_destination_id") REFERENCES "public"."s3_destination"("id") ON DELETE restrict ON UPDATE no action;

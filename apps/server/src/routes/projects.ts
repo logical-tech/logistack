@@ -8,6 +8,7 @@ import { environment, project, service, serviceStatus } from "@logistack/db";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { projectColumns } from "../columns.ts";
 import { one } from "../errors.ts";
 import {
 	body,
@@ -123,7 +124,7 @@ export const projects = router()
 			const { folderId, archived } = c.req.valid("query");
 			const { db } = c.var.deps;
 			const rows = await db
-				.select()
+				.select(projectColumns)
 				.from(project)
 				.where(
 					and(
@@ -213,7 +214,7 @@ export const projects = router()
 							slug: input.slug ?? slugify(input.name),
 							description: input.description ?? null,
 						})
-						.returning(),
+						.returning(projectColumns),
 				);
 				await tx.insert(environment).values({
 					projectId: created.id,
@@ -240,7 +241,7 @@ export const projects = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(projectColumns)
 				.from(project)
 				.where(eq(project.id, c.req.valid("param").id));
 			return c.json(one(rows, "project"), 200);
@@ -273,7 +274,7 @@ export const projects = router()
 					.update(project)
 					.set(input)
 					.where(eq(project.id, id))
-					.returning(),
+					.returning(projectColumns),
 			);
 			return c.json(row, 200);
 		},
@@ -286,6 +287,9 @@ export const projects = router()
 				path: "/projects/{id}",
 				tags: ["projects"],
 				security,
+				summary: "Delete a project and everything in it",
+				description:
+					"Removes its environments and services. The backup policies of its services go too, and with them the only key LogiStack has for their encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("project"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },
@@ -321,7 +325,7 @@ export const projects = router()
 						.update(project)
 						.set({ archivedAt: sql`coalesce(${project.archivedAt}, now())` })
 						.where(eq(project.id, id))
-						.returning(),
+						.returning(projectColumns),
 				);
 			});
 			await converge(config.REDIS_URL, "project archived");
@@ -351,7 +355,7 @@ export const projects = router()
 						.update(project)
 						.set({ archivedAt: null })
 						.where(eq(project.id, id))
-						.returning(),
+						.returning(projectColumns),
 				);
 			});
 			await converge(config.REDIS_URL, "project unarchived");
@@ -459,6 +463,9 @@ export const projects = router()
 				path: "/environments/{id}",
 				tags: ["environments"],
 				security,
+				summary: "Delete an environment and its services",
+				description:
+					"Removes the desired state of every service in it. The backup policies of its services go too, and with them the only key LogiStack has for their encrypted backups: without the key saved when encryption was turned on, those backups can no longer be restored.",
 				middleware: [requirePermission("delete", byParam("environment"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },

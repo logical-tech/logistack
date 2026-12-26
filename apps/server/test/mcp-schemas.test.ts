@@ -40,6 +40,46 @@ describe("MCP tool input schemas", () => {
 		expect(() => JSON.stringify(doc)).not.toThrow();
 	});
 
+	// zod fills defaults in even under .partial(), so an unsent field would be reset.
+	test("no PATCH body has a field with a default", () => {
+		type Schema = {
+			$ref?: string;
+			default?: unknown;
+			properties?: Record<string, Schema>;
+		} & Record<"allOf" | "anyOf" | "oneOf", Schema[] | undefined>;
+		const { paths, components } = doc as unknown as {
+			paths: Record<
+				string,
+				Record<
+					string,
+					{ requestBody?: { content: Record<string, { schema: Schema }> } }
+				>
+			>;
+			components: { schemas: Record<string, Schema> };
+		};
+		const resolve = (s: Schema): Schema =>
+			(s.$ref && components.schemas[s.$ref.split("/").at(-1) ?? ""]) || s;
+		const fields = (schema: Schema): [string, Schema][] => {
+			const s = resolve(schema);
+			return [
+				...Object.entries(s.properties ?? {}),
+				...[s.allOf, s.anyOf, s.oneOf].flatMap((l) =>
+					(l ?? []).flatMap(fields),
+				),
+			];
+		};
+		const patches = Object.entries(paths).flatMap(([path, ops]) => {
+			const body = ops.patch?.requestBody?.content["application/json"];
+			return body ? fields(body.schema).map((f) => [path, ...f] as const) : [];
+		});
+		expect(patches.length).toBeGreaterThan(100);
+		expect(
+			patches
+				.filter(([, , s]) => resolve(s).default !== undefined)
+				.map(([path, name]) => `${path} ${name}`),
+		).toEqual([]);
+	});
+
 	test("storage_bucket_delete takes the bucket name apart from confirm", () => {
 		const t = tools.find((x) => x.name === "storage_bucket_delete");
 		expect(t?.inputSchema.required).toEqual([

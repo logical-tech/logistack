@@ -1,5 +1,9 @@
 import { createRoute, z } from "@hono/zod-openapi";
-import { type PermissionAction, permissionActions } from "@logistack/contracts";
+import {
+	type PermissionAction,
+	partialOf,
+	permissionActions,
+} from "@logistack/contracts";
 import { can, type Resource } from "@logistack/core";
 import { apiKeyUsage, apikey, member, user } from "@logistack/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
@@ -460,7 +464,7 @@ export const apiKeys = router()
 				summary:
 					"Rename a service account or change its organization-wide role",
 				middleware: [requirePermission("admin", inOrganization)],
-				request: { params: IdParam, ...body(ServiceAccountInput.partial()) },
+				request: { params: IdParam, ...body(partialOf(ServiceAccountInput)) },
 				responses: {
 					200: json(z.object({ id: z.string() }), "Updated"),
 					...errors,

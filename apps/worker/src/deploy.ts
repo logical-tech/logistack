@@ -18,9 +18,16 @@ import {
 	specSnapshot,
 	transition,
 } from "@logistack/core";
-import { deployment, environment, project, service } from "@logistack/db";
+import {
+	type Db,
+	deployment,
+	environment,
+	project,
+	service,
+} from "@logistack/db";
 import { and, asc, eq, inArray, not } from "drizzle-orm";
 import {
+	crashOf,
 	desiredInput,
 	inspectService,
 	type RolloutResult,
@@ -340,14 +347,17 @@ async function runDeployment(
 					deploymentId: d.id,
 				},
 			);
+		// Swarm forgets the spec it rolled back, so the time of the update tells it was ours.
+		const update = current?.UpdateStatus;
 		if (
-			current &&
-			label(current.PreviousSpec) === d.id &&
-			current.UpdateStatus?.State.startsWith("rollback")
+			d.status === "deploying" &&
+			d.startedAt &&
+			update?.State.startsWith("rollback") &&
+			new Date(update.StartedAt ?? 0) >= d.startedAt
 		)
 			return {
 				ok: false,
-				error: `rolled back: ${current.UpdateStatus.Message ?? ""}`.trim(),
+				error: `rolled back: ${update.Message ?? ""}`.trim(),
 				rolledBack: true,
 			};
 		// Plugin deploy gates: after the resume checks, so an applied rollout is never asked again.
@@ -390,8 +400,21 @@ async function runDeployment(
 			signal,
 			deploymentId: d.id,
 		});
-		line(result.ok ? "==> healthy" : `==> failed: ${result.error}`);
-		return result;
+		if (result.ok) {
+			line("==> healthy");
+			return result;
+		}
+		const crash = await crashOf(ctx, name, d.id);
+		// "rolled back: rollback completed" says nothing: keep what happened, replace the why.
+		const error = crash
+			? `${result.error.split(": ")[0]}: ${crash.reason}`
+			: result.error;
+		if (crash?.output.length) {
+			line("==> last output of the container that failed:");
+			for (const l of crash.output) line(l);
+		}
+		line(`==> failed: ${error}`);
+		return { ...result, error };
 	};
 
 	const steps: Steps = {
@@ -601,6 +624,23 @@ async function failAll(ctx: Ctx, pending: DeploymentRow[], error: string) {
 }
 
 export const terminal = deploymentStatuses.filter(isTerminal);
+
+/** Which of these services a deployment owns right now. */
+export async function deployingServices(
+	db: Db,
+	ids: string[],
+): Promise<Set<string>> {
+	const rows = await db
+		.selectDistinct({ serviceId: deployment.serviceId })
+		.from(deployment)
+		.where(
+			and(
+				inArray(deployment.serviceId, ids),
+				not(inArray(deployment.status, terminal)),
+			),
+		);
+	return new Set(rows.map((d) => d.serviceId));
+}
 
 async function archived(ctx: Ctx, serviceId: string): Promise<boolean> {
 	const [row] = await ctx.db

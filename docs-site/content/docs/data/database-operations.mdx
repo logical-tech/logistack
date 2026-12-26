@@ -183,4 +183,5 @@ Redis and libSQL have no upgrade assistant. Take a [volume backup](./backups.mdx
 - **Redeploy the database to move it onto its organization's network**: the database was deployed before organizations got their own database network. Redeploy it from **Deployments**; the gateway starts once it is healthy.
 - **The connection is closed right away**: the client is not using TLS, or its address is not on the allowlist. Check the connection string's TLS parameter and the address you connect from.
 - **port … is already published on that node**: another service, a game server or another gateway holds the port. Pick another.
+- **The upgrade failed at Copy**: the new version refused part of the dump, such as an index or a constraint, and the message shows its first errors. Fix that object in the original and run the upgrade again; the original was never changed.
 - **The upgrade failed at Verify**: the copy didn't match, often because something kept writing. Stop the writers and run it again; the original was never changed.

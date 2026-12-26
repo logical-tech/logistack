@@ -115,8 +115,6 @@ describe.skipIf(!hasDocker)("plugin marketplace", () => {
 
 	beforeAll(async () => {
 		h = await startHarness({
-			area: "plugmkt",
-			label: "plugmkt",
 			// The official index stays off the network: nothing listens on port 9.
 			env: {
 				LOGISTACK_VERSION: "0.6.0",

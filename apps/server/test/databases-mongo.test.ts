@@ -180,7 +180,7 @@ describe.skipIf(!hasDocker || mongoRefusesKernel)(
 		beforeAll(async () => {
 			if (started instanceof Error || !started) throw started;
 			const mongo = started;
-			const harness = await startHarness({ area: "dbx", label: "dbx" });
+			const harness = await startHarness();
 			({ admin, target } = mongo);
 			h = harness;
 			// 1190 ObjectIds, then strings and numbers: `_id` order crosses BSON types.

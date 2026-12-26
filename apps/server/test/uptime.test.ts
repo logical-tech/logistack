@@ -78,7 +78,7 @@ describe.skipIf(!hasDocker)("uptime end to end", () => {
 	const as = (body?: unknown) => ({ headers: { cookie }, body });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "uptime", label: "uptime" });
+		h = await startHarness();
 		orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);
@@ -98,7 +98,7 @@ describe.skipIf(!hasDocker)("uptime end to end", () => {
 			},
 		};
 		ctx = { db: h.deps.db, masterKey: h.deps.masterKey, bus } as unknown as Ctx;
-	});
+	}, 60_000);
 	afterAll(async () => {
 		ctx?.bus.redis.close();
 		await h?.close();
@@ -338,7 +338,7 @@ describe.skipIf(!hasDocker)("uptime end to end", () => {
 			// Caddy drops the route on its next sync; until then the host gets no page.
 			expect(
 				(await h.call("GET", "/", { headers: { host: "status.acme.test" } }))
-					.json,
+					.text,
 			).not.toContain("Checkout");
 		} finally {
 			server.stop(true);

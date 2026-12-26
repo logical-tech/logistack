@@ -1,15 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
+	type AiProviderDef,
 	AnthropicStreamEncoder,
 	aiProvider,
 	anthropicToChat,
+	anthropicUsage,
 	backoffSeconds,
+	type ChatChunk,
 	chatToAnthropic,
 	chatToResponses,
 	classifyFailure,
 	costMicros,
 	dailyAllowance,
-	normalizeModelId,
 	parseModelRef,
 	priceFor,
 	ResponsesStreamEncoder,
@@ -19,350 +21,254 @@ import {
 	upstreamAuth,
 } from "../src/index.ts";
 
-const events = (lines: string[]) =>
-	lines.map((l) => JSON.parse(l.split("\ndata: ")[1] ?? "{}"));
+const provider = (id: string) => aiProvider(id) as AiProviderDef;
 
-describe("model refs", () => {
-	test("auto, pinned and bare ids", () => {
-		expect(parseModelRef("auto")).toEqual({ kind: "auto" });
-		expect(parseModelRef("groq/llama-3.3-70b-versatile")).toEqual({
-			kind: "pinned",
-			provider: "groq",
-			model: "llama-3.3-70b-versatile",
-		});
-		// A slash that is not a provider stays part of the model id.
-		expect(parseModelRef("meta/llama-3.3-70b-instruct")).toEqual({
-			kind: "any",
-			model: "meta/llama-3.3-70b-instruct",
-		});
-		expect(parseModelRef("openrouter/meta-llama/llama-3.3-70b:free")).toEqual({
-			kind: "pinned",
-			provider: "openrouter",
-			model: "meta-llama/llama-3.3-70b:free",
-		});
-	});
-
-	test("OpenRouter serves only free models", () => {
-		const p = aiProvider("openrouter");
-		if (!p) throw new Error("missing");
-		expect(servedModels(p, ["a/b", "a/c:free"])).toEqual(["a/c:free"]);
-	});
-
-	test("Cloudflare keys carry the account", () => {
-		const p = aiProvider("cloudflare");
-		if (!p) throw new Error("missing");
-		const { baseUrl, headers } = upstreamAuth(p, "acc123:tok");
-		expect(baseUrl).toBe(
-			"https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1",
-		);
-		expect(headers.authorization).toBe("Bearer tok");
-	});
+test("a call is billed at its price, cached input at its own, never rounded to free", () => {
+	const price = { input: 3, output: 15, cacheRead: 0.3 };
+	const usage = { input: 1000, output: 100, cached: 400 };
+	expect(costMicros(price, usage)).toBe(3420);
+	expect(costMicros({ input: 3, output: 15 }, usage)).toBe(4500);
+	expect(
+		costMicros({ input: 0.01, output: 0 }, { input: 1, output: 0, cached: 0 }),
+	).toBe(1);
+	expect(costMicros(undefined, usage)).toBe(0);
+	expect(
+		anthropicUsage({
+			input_tokens: 10,
+			output_tokens: 5,
+			cache_read_input_tokens: 20,
+			cache_creation_input_tokens: 7,
+		}),
+	).toEqual({ input: 37, output: 5, cached: 20 });
 });
 
-describe("pricing", () => {
+test("a model is priced by its own provider first, else at the cheapest market price", () => {
+	const cost = (input: number, output: number) => ({ cost: { input, output } });
 	const catalog = {
-		groq: {
-			models: {
-				"llama-3.3-70b-versatile": { cost: { input: 0.59, output: 0.79 } },
-			},
-		},
-		together: {
-			models: {
-				"meta-llama/Llama-3.3-70B-Instruct-Turbo": {
-					cost: { input: 0.88, output: 0.88 },
-				},
-			},
-		},
-		deepinfra: {
-			models: {
-				"meta-llama/Llama-3.3-70B-Instruct": {
-					cost: { input: 0.23, output: 0.4 },
-				},
-			},
-		},
-		openai: {
-			models: {
-				"gpt-5": { cost: { input: 1.25, output: 10, cache_read: 0.125 } },
-			},
-		},
-		nvidia: {
-			models: {
-				"meta/llama-3.3-70b-instruct": { cost: { input: 0, output: 0 } },
-			},
-		},
+		a: { models: { "m-1": cost(5, 5), "free-1": cost(0, 0) } },
+		b: { models: { "vendor/M-1-Instruct": cost(1, 1), "free-1": cost(2, 2) } },
 	};
-
-	test("normalizes spellings", () => {
-		expect(normalizeModelId("meta/Llama-3.3-70B-Instruct")).toBe(
-			"llama-3.3-70b",
-		);
-		expect(normalizeModelId("llama-3.3-70b-versatile")).toBe("llama-3.3-70b");
-		expect(normalizeModelId("@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(
-			"llama-3.3-70b",
-		);
-		expect(normalizeModelId("meta-llama/llama-3.3-70b-instruct:free")).toBe(
-			"llama-3.3-70b",
-		);
-	});
-
-	test("own price first, else the cheapest market price", () => {
-		expect(priceFor(catalog, "groq", "llama-3.3-70b-versatile")?.input).toBe(
-			0.59,
-		);
-		// Listed at zero on its own provider: priced at the market.
-		expect(
-			priceFor(catalog, "nvidia", "meta/llama-3.3-70b-instruct")?.input,
-		).toBe(0.23);
-		expect(priceFor(catalog, "openai", "unknown-model")).toBeUndefined();
-	});
-
-	test("cost in micro-dollars with cached input", () => {
-		const p = priceFor(catalog, "openai", "gpt-5");
-		// 1M fresh input = $1.25, 1M output = $10.
-		expect(costMicros(p, { input: 1_000_000, output: 0, cached: 0 })).toBe(
-			1_250_000,
-		);
-		expect(costMicros(p, { input: 1_000, output: 1_000, cached: 1_000 })).toBe(
-			10_125,
-		);
-		expect(costMicros(undefined, { input: 5, output: 5, cached: 0 })).toBe(0);
-	});
+	expect(priceFor(catalog, "a", "m-1")?.input).toBe(5);
+	expect(priceFor(catalog, "c", "m-1:free")?.input).toBe(1);
+	expect(priceFor(catalog, "a", "free-1")?.input).toBe(2);
+	expect(priceFor(catalog, "a", "unknown")).toBeUndefined();
 });
 
-describe("Anthropic front door", () => {
-	test("request with system, tools and tool results", () => {
-		const chat = anthropicToChat({
-			model: "auto",
-			max_tokens: 100,
-			system: [{ type: "text", text: "Be brief." }],
-			tools: [{ name: "weather", input_schema: { type: "object" } }],
-			tool_choice: { type: "any" },
-			messages: [
-				{ role: "user", content: "Rome?" },
-				{
-					role: "assistant",
-					content: [
-						{
-							type: "tool_use",
-							id: "t1",
-							name: "weather",
-							input: { city: "Rome" },
-						},
-					],
-				},
-				{
-					role: "user",
-					content: [
-						{ type: "tool_result", tool_use_id: "t1", content: "sunny" },
-					],
-				},
-			],
-		});
-		expect(chat.messages).toEqual([
-			{ role: "system", content: "Be brief." },
-			{ role: "user", content: "Rome?" },
+test("the free tier serves only free models and counts what it gives per day", () => {
+	expect(
+		servedModels(provider("openrouter"), ["b:free", "paid", "a:free"]),
+	).toEqual(["a:free", "b:free"]);
+	expect(
+		dailyAllowance([
+			{ amount: 100, unit: "tokens", per: "hour" },
+			{ amount: 300, unit: "tokens", per: "month" },
+			{ amount: 40, unit: "requests", per: "minute" },
+			{ amount: 5, unit: "requests", per: "day" },
+		]),
+	).toEqual({ tokens: 2410, requests: 5 });
+});
+
+test("a failed call blames the request, the quota, the key or the provider", () => {
+	for (const [status, message, kind] of [
+		[429, "", "quota"],
+		[402, "", "quota"],
+		[400, "Your credit balance is too low", "quota"],
+		[403, "free tier exceeded", "quota"],
+		[401, "bad key", "auth"],
+		[404, "no such model", "missing"],
+		[503, "", "transient"],
+		[400, "messages: required", "request"],
+	] as const)
+		expect([status, message, classifyFailure(status, message)]).toEqual([
+			status,
+			message,
+			kind,
+		]);
+	expect([1, 2, 3, 20].map(backoffSeconds)).toEqual([2, 4, 8, 300]);
+});
+
+test("each provider gets its own key, at its own address", () => {
+	expect(upstreamAuth(provider("cloudflare"), "acc:tok:en")).toMatchObject({
+		baseUrl: expect.stringContaining("/acc/"),
+		headers: { authorization: "Bearer tok:en" },
+	});
+	expect(upstreamAuth(provider("anthropic"), "k").headers["x-api-key"]).toBe(
+		"k",
+	);
+	// A caller cannot redirect a fixed provider's key elsewhere.
+	expect(
+		upstreamAuth(provider("groq"), "k", "https://evil.example").baseUrl,
+	).toBe("https://api.groq.com/openai/v1");
+	expect(parseModelRef("groq/llama")).toEqual({
+		kind: "pinned",
+		provider: "groq",
+		model: "llama",
+	});
+	expect(parseModelRef("meta/llama")).toEqual({
+		kind: "any",
+		model: "meta/llama",
+	});
+	expect(parseModelRef("auto:free")).toEqual({ kind: "auto" });
+});
+
+const call = {
+	id: "c1",
+	type: "function" as const,
+	function: { name: "f", arguments: '{"a":1}' },
+};
+const answer = {
+	id: "r1",
+	choices: [
+		{
+			message: { role: "assistant", content: "hi", tool_calls: [call] },
+			finish_reason: "tool_calls",
+		},
+	],
+	usage: {
+		prompt_tokens: 10,
+		completion_tokens: 2,
+		prompt_tokens_details: { cached_tokens: 4 },
+	},
+} as never;
+
+test("Anthropic and Responses clients keep tools, results and usage through the gateway", () => {
+	const chat = [
+		{ role: "system", content: "be brief" },
+		{ role: "user", content: "go" },
+		{ role: "assistant", content: null, tool_calls: [call] },
+		{ role: "tool", tool_call_id: "c1", content: "42" },
+	];
+	const anthropic = anthropicToChat({
+		model: "m",
+		max_tokens: 9,
+		system: "be brief",
+		messages: [
+			{ role: "user", content: "go" },
 			{
 				role: "assistant",
-				content: null,
-				tool_calls: [
-					{
-						id: "t1",
-						type: "function",
-						function: { name: "weather", arguments: '{"city":"Rome"}' },
-					},
-				],
+				content: [{ type: "tool_use", id: "c1", name: "f", input: { a: 1 } }],
 			},
-			{ role: "tool", tool_call_id: "t1", content: "sunny" },
-		]);
-		expect(chat.tool_choice).toBe("required");
-		expect(chat.tools?.[0]?.function.name).toBe("weather");
-	});
-
-	test("response with a tool call", () => {
-		const msg = chatToAnthropic(
 			{
-				choices: [
-					{
-						message: {
-							content: "Checking",
-							tool_calls: [
-								{
-									id: "c1",
-									type: "function",
-									function: { name: "w", arguments: '{"a":1}' },
-								},
-							],
-						},
-						finish_reason: "tool_calls",
-					},
-				],
-				usage: { prompt_tokens: 10, completion_tokens: 5 },
+				role: "user",
+				content: [{ type: "tool_result", tool_use_id: "c1", content: "42" }],
 			},
-			"m",
-		);
-		expect(msg.stop_reason).toBe("tool_use");
-		expect(msg.content).toEqual([
-			{ type: "text", text: "Checking" },
-			{ type: "tool_use", id: "c1", name: "w", input: { a: 1 } },
-		]);
-		expect(msg.usage.input_tokens).toBe(10);
+		],
+		tools: [{ name: "f", input_schema: {} }],
+		tool_choice: { type: "any" },
+	} as never);
+	expect(anthropic).toMatchObject({ max_tokens: 9, tool_choice: "required" });
+	expect(anthropic.messages as unknown[]).toEqual(chat);
+	const responses = responsesToChat({
+		model: "m",
+		instructions: "be brief",
+		input: [
+			{ role: "user", content: "go" },
+			{ type: "function_call", call_id: "c1", name: "f", arguments: '{"a":1}' },
+			{ type: "function_call_output", call_id: "c1", output: "42" },
+		],
+	} as never);
+	expect(responses.messages as unknown[]).toEqual(chat);
+	expect(chatToAnthropic(answer, "m")).toMatchObject({
+		content: [
+			{ type: "text", text: "hi" },
+			{ type: "tool_use", id: "c1", input: { a: 1 } },
+		],
+		stop_reason: "tool_use",
+		usage: { input_tokens: 6, output_tokens: 2, cache_read_input_tokens: 4 },
 	});
-
-	test("stream of text then a tool call", () => {
-		const enc = new AnthropicStreamEncoder("m");
-		const out = [
-			...enc.push({ choices: [{ delta: { content: "Hi" } }] }),
-			...enc.push({
-				choices: [
-					{
-						delta: {
-							tool_calls: [
-								{
-									index: 0,
-									id: "c1",
-									function: { name: "w", arguments: '{"a"' },
-								},
-							],
-						},
-					},
-				],
-			}),
-			...enc.push({
-				choices: [
-					{
-						delta: {
-							tool_calls: [{ index: 0, function: { arguments: ":1}" } }],
-						},
-						finish_reason: "tool_calls",
-					},
-				],
-			}),
-			...enc.push({
-				choices: [],
-				usage: { prompt_tokens: 3, completion_tokens: 4 },
-			}),
-			...enc.finish(),
-		];
-		expect(events(out).map((e) => e.type)).toEqual([
-			"message_start",
-			"content_block_start",
-			"content_block_delta",
-			"content_block_stop",
-			"content_block_start",
-			"content_block_delta",
-			"content_block_delta",
-			"content_block_stop",
-			"message_delta",
-			"message_stop",
-		]);
-		const delta = events(out).at(-2);
-		expect(delta.delta.stop_reason).toBe("tool_use");
-		expect(delta.usage.output_tokens).toBe(4);
+	expect(chatToResponses(answer, "m")).toMatchObject({
+		status: "completed",
+		output: [{ type: "message" }, { type: "function_call", call_id: "c1" }],
+		usage: { input_tokens: 10, output_tokens: 2 },
 	});
 });
 
-describe("Responses front door", () => {
-	test("request items to chat messages", () => {
-		const chat = responsesToChat({
-			model: "auto",
-			instructions: "Sys",
-			input: [
-				{ role: "user", content: [{ type: "input_text", text: "Hi" }] },
-				{ type: "function_call", call_id: "c1", name: "f", arguments: "{}" },
-				{ type: "function_call", call_id: "c2", name: "g", arguments: "{}" },
-				{ type: "function_call_output", call_id: "c1", output: "ok" },
-			],
-			tools: [
-				{ type: "function", name: "f", parameters: {} },
-				{ type: "web_search" },
-			],
-			max_output_tokens: 50,
-		});
-		expect(chat.messages.map((m) => m.role)).toEqual([
-			"system",
-			"user",
-			"assistant",
-			"tool",
-		]);
-		const assistant = chat.messages[2];
-		expect(
-			assistant?.role === "assistant" && assistant.tool_calls?.length,
-		).toBe(2);
-		expect(chat.tools?.length).toBe(1);
-		expect(chat.max_tokens).toBe(50);
-	});
-
-	test("response output items", () => {
-		const r = chatToResponses(
+test("a Responses request keeps its pictures, parallel calls and forced tool", () => {
+	const chat = responsesToChat({
+		model: "m",
+		max_output_tokens: 7,
+		input: [
 			{
-				choices: [{ message: { content: "Yo" }, finish_reason: "stop" }],
-				usage: { prompt_tokens: 2, completion_tokens: 1 },
+				role: "user",
+				content: [
+					{ type: "input_text", text: "what is it" },
+					{ type: "input_image", image_url: "data:image/png;base64,AA" },
+				],
 			},
-			"m",
-		);
-		expect(r.status).toBe("completed");
-		expect(r.output).toHaveLength(1);
-		expect(r.usage.total_tokens).toBe(3);
+			{ type: "function_call", call_id: "a", name: "f", arguments: "{}" },
+			{ type: "function_call", call_id: "b", name: "f", arguments: "{}" },
+		],
+		tools: [{ type: "function", name: "f" }, { type: "web_search" }],
+		tool_choice: { type: "function", name: "f" },
+	} as never);
+	expect(chat).toMatchObject({
+		max_tokens: 7,
+		tool_choice: { type: "function", function: { name: "f" } },
+		messages: [
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "what is it" },
+					{ image_url: { url: "data:image/png;base64,AA" } },
+				],
+			},
+			{ role: "assistant", tool_calls: [{ id: "a" }, { id: "b" }] },
+		],
 	});
-
-	test("stream events end with response.completed", () => {
-		const enc = new ResponsesStreamEncoder("m");
-		const out = [
-			...enc.push({ choices: [{ delta: { content: "A" } }] }),
-			...enc.push({
-				choices: [{ delta: { content: "B" }, finish_reason: "stop" }],
-			}),
-			...enc.finish(),
-		];
-		const ev = events(out);
-		expect(ev.map((e) => e.type)).toEqual([
-			"response.created",
-			"response.output_item.added",
-			"response.content_part.added",
-			"response.output_text.delta",
-			"response.output_text.delta",
-			"response.output_text.done",
-			"response.output_item.done",
-			"response.completed",
-		]);
-		expect(ev.at(-1).response.output[0].content[0].text).toBe("AB");
-		expect(ev.map((e) => e.sequence_number)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-	});
+	expect(chat.tools).toHaveLength(1);
+	expect(chat.messages).toHaveLength(2);
 });
 
-test("SSE lines split across chunks", () => {
-	const s = new SseLines();
-	expect(s.push('data: {"a"')).toEqual([]);
-	expect(s.push(":1}\n\ndata: [DONE]\n")).toEqual(['{"a":1}', "[DONE]"]);
-});
-
-describe("upstream failures", () => {
-	test("quota errors hide behind other statuses", () => {
-		expect(classifyFailure(429, "")).toBe("quota");
-		expect(classifyFailure(400, "Rate limit reached for requests")).toBe(
-			"quota",
+test("a stream re-encoded for another API carries the same text, calls and usage", () => {
+	const chunk = (delta: object, finish_reason: string | null = null) =>
+		({ id: "s", choices: [{ delta, finish_reason }] }) as ChatChunk;
+	const piece = (
+		id: string | undefined,
+		name: string | undefined,
+		args: string,
+	) => ({
+		tool_calls: [{ index: 0, id, function: { name, arguments: args } }],
+	});
+	const chunks = [
+		chunk({ content: "he" }),
+		chunk({ content: "y" }),
+		chunk(piece("c1", "f", '{"a"')),
+		chunk(piece(undefined, undefined, ":1}"), "tool_calls"),
+		{ choices: [], usage: { prompt_tokens: 7, completion_tokens: 3 } } as never,
+	];
+	const run = (e: AnthropicStreamEncoder | ResponsesStreamEncoder) =>
+		[...chunks.flatMap((c) => e.push(c)), ...e.finish()].map((event) =>
+			JSON.parse(event.split("data: ")[1] as string),
 		);
-		expect(classifyFailure(403, "FreeTierError: use the official client")).toBe(
-			"quota",
-		);
-		expect(classifyFailure(403, "invalid api key")).toBe("auth");
-		expect(classifyFailure(400, "messages: field required")).toBe("request");
-		expect(classifyFailure(404, "model not found")).toBe("missing");
-		expect(classifyFailure(503, "")).toBe("transient");
+	const a = run(new AnthropicStreamEncoder("m"));
+	const deltas = a
+		.filter((e) => e.type === "content_block_delta")
+		.map((e) => e.delta);
+	expect(deltas.map((d) => d.text ?? "").join("")).toBe("hey");
+	expect(deltas.map((d) => d.partial_json ?? "").join("")).toBe('{"a":1}');
+	const count = (type: string) => a.filter((e) => e.type === type).length;
+	expect(count("content_block_start")).toBe(2);
+	expect(count("content_block_stop")).toBe(2);
+	expect(a.at(-2)).toMatchObject({
+		delta: { stop_reason: "tool_use" },
+		usage: { input_tokens: 7, output_tokens: 3 },
 	});
-
-	test("back-off doubles and caps", () => {
-		expect([1, 2, 3, 9, 20].map(backoffSeconds)).toEqual([2, 4, 8, 300, 300]);
+	expect(a.at(-1)?.type).toBe("message_stop");
+	const last = run(new ResponsesStreamEncoder("m")).at(-1);
+	expect(last).toMatchObject({
+		type: "response.completed",
+		response: {
+			output: [
+				{ content: [{ text: "hey" }] },
+				{ call_id: "c1", arguments: '{"a":1}' },
+			],
+			usage: { input_tokens: 7, output_tokens: 3 },
+		},
 	});
-
-	test("daily allowance converts hours and months, skips minutes", () => {
-		expect(
-			dailyAllowance([
-				{ amount: 100, unit: "requests", per: "hour" },
-				{ amount: 1_000_000, unit: "tokens", per: "day" },
-				{ amount: 3_000_000, unit: "tokens", per: "month" },
-				{ amount: 20, unit: "requests", per: "minute" },
-			]),
-		).toEqual({ tokens: 1_100_000, requests: 2_400 });
-	});
+	const sse = new SseLines();
+	expect([
+		...sse.push('data: {"a"'),
+		...sse.push(":1}\r\nda"),
+		...sse.push("ta: x\n"),
+	]).toEqual(['{"a":1}', "x"]);
 });

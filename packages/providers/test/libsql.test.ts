@@ -109,7 +109,7 @@ describe.skipIf(!hasImage)("libSQL explorer against sqld", () => {
 	}, 60_000);
 
 	afterAll(() => {
-		Bun.spawnSync(["docker", "rm", "-f", NAME]);
+		Bun.spawnSync(["docker", "rm", "-f", "-v", NAME]);
 	});
 
 	test("refuses a wrong token", async () => {

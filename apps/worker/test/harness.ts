@@ -1,223 +1,422 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeploymentStatus } from "@logistack/contracts";
-import { isTerminal } from "@logistack/core";
-import { type Db, deployment, runMigrations } from "@logistack/db";
-import { createDockerClient } from "@logistack/docker";
+import type { ApplicationSpec } from "@logistack/contracts";
+import { encrypt, isTerminal, loadMasterKeys } from "@logistack/core";
+import {
+	createDb,
+	deployment,
+	environment,
+	envVar,
+	organization,
+	project,
+	service,
+} from "@logistack/db";
+import {
+	createDockerClient,
+	type DockerClient,
+	type ServiceSpec,
+} from "@logistack/docker";
 import { eq } from "drizzle-orm";
+import {
+	docker,
+	hasDocker,
+	testInfra,
+} from "../../../packages/db/test/infra.ts";
+import { locateTask } from "../src/backups.ts";
+import { createBus, setLogLevel } from "../src/bus.ts";
 import { loadConfig } from "../src/config.ts";
+import type { Ctx } from "../src/ctx.ts";
+import { processService } from "../src/deploy.ts";
+import { startWorker } from "../src/index.ts";
+import { svcName } from "../src/load.ts";
+import { createNodeRunner } from "../src/node-runner.ts";
+import { createQueues, redisConnection } from "../src/queues.ts";
+import { guardDockerObjects, removeDockerObjects } from "./cleanup.ts";
 
-/** Every Docker object this suite creates starts with this; cleanup touches nothing else. */
-export const PREFIX = "ls-test-worker-";
-export const LABEL = { "logistack.test": "worker" };
-export const BUILDKIT_CLIENT = "moby/buildkit:v0.34.1";
+export { docker, hasDocker };
+export const hasSwarm =
+	hasDocker &&
+	docker("info", "--format", "{{.Swarm.LocalNodeState}}") === "active";
 
-export const hasDocker = (() => {
-	try {
-		return (
-			Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" })
-				.exitCode === 0
-		);
-	} catch {
-		return false;
-	}
-})();
-
-export function sh(...argv: string[]): string {
-	const p = Bun.spawnSync(argv, { stderr: "pipe" });
-	if (p.exitCode !== 0)
-		throw new Error(`${argv.join(" ")} failed: ${p.stderr.toString()}`);
-	return p.stdout.toString().trim();
-}
-
-const docker = createDockerClient();
-
-/** Starts `ls-test-worker-pg` and `ls-test-worker-redis` on free loopback ports. */
-export async function startInfra(area = "worker") {
-	const PREFIX = `ls-test-${area}-`;
-	const LABEL = { "logistack.test": area };
-	const run = (name: string, image: string, port: number, ...env: string[]) => {
-		Bun.spawnSync(["docker", "rm", "-f", "-v", name], {
-			stdout: "ignore",
-			stderr: "ignore",
-		});
-		sh(
-			"docker",
-			"run",
-			"-d",
-			"--name",
-			name,
-			"--label",
-			`logistack.test=${area}`,
-			"-p",
-			`127.0.0.1::${port}`,
-			...env.flatMap((e) => ["-e", e]),
-			image,
-		);
-		return sh("docker", "port", name, `${port}/tcp`).split("\n")[0] as string;
-	};
-	const pg = run(
-		`${PREFIX}pg`,
-		"postgres:17-alpine",
-		5432,
-		"POSTGRES_PASSWORD=test",
+/** Swarm pulls a plain tag again at every deploy, but never a digest this machine already has. */
+export function pinned(image: string): string {
+	if (!hasDocker) return image;
+	const p = Bun.spawnSync(
+		["docker", "image", "inspect", image, "--format", "{{json .RepoDigests}}"],
+		{ stderr: "ignore" },
 	);
-	const redis = run(`${PREFIX}redis`, "redis:7-alpine", 6379);
-	const databaseUrl = `postgres://postgres:test@${pg}/postgres`;
-	for (let i = 0; ; i++) {
-		try {
-			await runMigrations(databaseUrl);
-			break;
-		} catch (e) {
-			if (i > 60) throw e;
-			await Bun.sleep(500);
-		}
+	const digests: string[] = p.exitCode ? [] : JSON.parse(`${p.stdout}`);
+	const own = digests.find((d) => d.startsWith(`${image.split(":")[0]}@`));
+	return own ? `${image}@${own.split("@")[1]}` : image;
+}
+/** The same for a database's `version`. */
+export const pinnedVersion = (engine: string, version: string) =>
+	pinned(`${engine}:${version}`).slice(engine.length + 1);
+
+export const BUSYBOX = pinned("busybox:1.37");
+export const newMasterKey = () =>
+	crypto.getRandomValues(new Uint8Array(32)).toBase64();
+export const id = <T extends { id: string }>(rows: T[]) => {
+	if (!rows[0]) throw new Error("no row");
+	return rows[0].id;
+};
+
+export async function until<T>(
+	what: string,
+	probe: () => Promise<T> | T,
+	timeoutMs = 30_000,
+): Promise<Exclude<T, false | null | undefined>> {
+	for (const deadline = Date.now() + timeoutMs; ; await Bun.sleep(100)) {
+		const v = await probe();
+		if (v) return v as Exclude<T, false | null | undefined>;
+		if (Date.now() > deadline) throw new Error(`timed out: ${what}`);
 	}
-	for (const net of ["control", "ingress"])
-		await docker.networks
-			.create({
-				Name: `${PREFIX}${net}`,
-				Driver: "overlay",
-				Attachable: true,
-				Labels: LABEL,
-			})
-			.catch(() => {});
-	return { databaseUrl, redisUrl: `redis://${redis}` };
 }
 
-export async function workerConfig(
-	infra: {
-		databaseUrl: string;
-		redisUrl: string;
-	},
-	area = "worker",
-) {
-	const PREFIX = `ls-test-${area}-`;
-	const LABEL = { "logistack.test": area };
-	const work = await mkdtemp(join(tmpdir(), PREFIX));
-	const config = loadConfig({
+/** Production waits 30 s before it calls a rollout good; no setting shortens it. */
+function shortTimings(client: DockerClient) {
+	const short = (spec: ServiceSpec): ServiceSpec => {
+		const s = structuredClone(spec);
+		const c = s.TaskTemplate.ContainerSpec;
+		c.StopGracePeriod = 3e9;
+		if (c.Healthcheck?.Interval)
+			Object.assign(c.Healthcheck, {
+				Interval: 5e8,
+				StartPeriod: 2e9,
+				StartInterval: 2e8,
+			});
+		// With checks this frequent, the restart inside a database's first start needs more retries.
+		if (c.Healthcheck && s.Labels?.["logistack.kind"] === "db")
+			c.Healthcheck.Retries = 60;
+		if (s.UpdateConfig) s.UpdateConfig.Monitor = 15e8;
+		if (s.RollbackConfig) s.RollbackConfig.Monitor = 5e8;
+		if (s.TaskTemplate.RestartPolicy?.Delay)
+			s.TaskTemplate.RestartPolicy.Delay = 5e8;
+		return s;
+	};
+	const { create, update } = client.services;
+	client.services.create = (spec, ...rest) => create(short(spec), ...rest);
+	client.services.update = (i, v, spec, ...rest) =>
+		update(i, v, short(spec), ...rest);
+}
+
+type Options = {
+	env?: Record<string, string>;
+	/** Runs the whole worker process; otherwise tests call the processors on `ctx` themselves. */
+	start?: boolean;
+	/** Creates the control and ingress overlays deployments need. */
+	swarm?: boolean;
+};
+
+export type TestWorker = Awaited<ReturnType<typeof testWorker>>;
+
+/** A worker on its own database, Redis and Docker name prefix, with one organization in it. */
+export async function testWorker(area: string, o: Options = {}) {
+	const tag = `${area}${crypto.randomUUID().slice(0, 4)}`;
+	const prefix = `ls-test-${tag}-`;
+	const workDir = mkdtempSync(join(tmpdir(), prefix));
+	const infra = await testInfra();
+	const cfg = loadConfig({
 		DATABASE_URL: infra.databaseUrl,
 		REDIS_URL: infra.redisUrl,
-		LOGISTACK_MASTER_KEY: Buffer.from(
-			crypto.getRandomValues(new Uint8Array(32)),
-		).toString("base64"),
-		LS_WORK_DIR: work,
-		LS_CONTROL_NETWORK: `${PREFIX}control`,
-		// buildctl runs as a container on the test control network, so BuildKit joins it there.
-		LS_BUILD_NETWORK: `${PREFIX}control`,
-		LS_INGRESS_NETWORK: `${PREFIX}ingress`,
-		LS_CADDY_SERVICE: `${PREFIX}caddy`,
-		// buildctl runs in a client container next to the test buildkit; the checkout is bind-mounted.
-		LS_BUILDCTL: JSON.stringify([
-			"docker",
-			"run",
-			"--rm",
-			"-i",
-			"--name",
-			`${PREFIX}buildctl`,
-			"--label",
-			`logistack.test=${area}`,
-			"--network",
-			`${PREFIX}control`,
-			"-v",
-			`${work}:${work}`,
-			"--entrypoint",
-			"buildctl",
-			BUILDKIT_CLIENT,
-		]),
+		LOGISTACK_MASTER_KEY: newMasterKey(),
+		LS_WORK_DIR: workDir,
+		LS_CONTROL_NETWORK: `${prefix}control`,
+		LS_BUILD_NETWORK: `${prefix}control`,
+		LS_INGRESS_NETWORK: `${prefix}ingress`,
+		LS_STORAGE_NETWORK: `${prefix}control`,
+		LS_GAME_NETWORK: `${prefix}control`,
+		LS_CADDY_SERVICE: `${prefix}caddy`,
+		LS_STACK_NAME: `${prefix}stack`,
+		LS_NAME_PREFIX: prefix,
+		LS_SCOPE_LABELS: JSON.stringify({ "logistack.test": tag }),
 		LS_ALLOW_LOCAL_GIT: "true",
-		LS_NAME_PREFIX: PREFIX,
-		LS_SCOPE_LABELS: JSON.stringify(LABEL),
-		LS_DEPLOY_TIMEOUT_MS: "180000",
+		LS_DEPLOY_TIMEOUT_MS: "60000",
 		LS_RECONCILE_INTERVAL_MS: "0",
+		LS_METRICS_INTERVAL_MS: "0",
+		// A deployment queues a scan, and the real scanner downloads its database.
+		LS_TRIVY_IMAGE: BUSYBOX,
+		LS_HOST_JOB_IMAGE: BUSYBOX,
+		LS_BACKUP_TOOLS_IMAGE: pinned("alpine:3.22"),
+		LS_BUILDKIT_IMAGE: pinned("moby/buildkit:v0.34.1-rootless"),
+		LS_NODE_SYNC_INTERVAL_MS: "0",
 		LOG_LEVEL: "silent",
+		...o.env,
 	});
-	return config;
+	setLogLevel("silent");
+	if (hasDocker) guardDockerObjects(prefix);
+	if (o.swarm)
+		for (const net of ["control", "ingress"])
+			docker(
+				...["network", "create", "-d", "overlay", "--attachable"],
+				...["--label", `logistack.test=${tag}`, `${prefix}${net}`],
+			);
+
+	let ctx: Ctx;
+	let stopWorker: () => Promise<void>;
+	if (o.start) {
+		const w = await startWorker(cfg);
+		ctx = w.ctx;
+		stopWorker = w.stop;
+	} else {
+		ctx = {
+			cfg,
+			db: createDb(cfg.DATABASE_URL, { onnotice: () => {} }),
+			docker: createDockerClient({ socketPath: cfg.DOCKER_SOCKET }),
+			bus: await createBus(cfg.REDIS_URL),
+			...(await loadMasterKeys(
+				cfg.LOGISTACK_MASTER_KEY,
+				cfg.LOGISTACK_MASTER_KEY_PREVIOUS,
+			)),
+			queues: createQueues(redisConnection(cfg.REDIS_URL)),
+			nodes: await createNodeRunner(cfg.REDIS_URL),
+		};
+		stopWorker = async () => {
+			await Promise.all(Object.values(ctx.queues).map((q) => q.close()));
+			ctx.bus.close();
+			ctx.nodes.close();
+			await ctx.db.$client.end();
+		};
+	}
+	shortTimings(ctx.docker);
+	const { db } = ctx;
+
+	const addOrg = async (name: string) => {
+		const orgId = `org_${name.toLowerCase()}${tag}`;
+		await db
+			.insert(organization)
+			.values({ id: orgId, name, slug: orgId, createdAt: new Date() });
+		const projectId = id(
+			await db
+				.insert(project)
+				.values({ organizationId: orgId, name: "Shop", slug: "shop" })
+				.returning(),
+		);
+		const envId = id(
+			await db
+				.insert(environment)
+				.values({
+					projectId,
+					name: "Production",
+					slug: "production",
+					kind: "production",
+					isDefault: true,
+				})
+				.returning(),
+		);
+		return { orgId, projectId, envId };
+	};
+	const home = await addOrg("Acme");
+
+	const t = {
+		ctx,
+		db,
+		tag,
+		prefix,
+		workDir,
+		...home,
+		addOrg,
+		async addService(
+			spec: typeof service.$inferInsert.spec,
+			more: Partial<typeof service.$inferInsert> = {},
+		) {
+			const name = more.name ?? `svc-${crypto.randomUUID().slice(0, 6)}`;
+			return id(
+				await db
+					.insert(service)
+					.values({
+						environmentId: home.envId,
+						name,
+						slug: name,
+						kind: spec.kind,
+						spec,
+						...more,
+					})
+					.returning(),
+			);
+		},
+		setSpec: (serviceId: string, spec: typeof service.$inferInsert.spec) =>
+			db.update(service).set({ spec }).where(eq(service.id, serviceId)),
+		async setEnv(
+			serviceId: string,
+			key: string,
+			value: string,
+			flags: { isSecret?: boolean; isBuildTime?: boolean } = {},
+		) {
+			const valueEncrypted = await encrypt(ctx.masterKey, value);
+			await db
+				.insert(envVar)
+				.values({
+					scope: "service",
+					scopeId: serviceId,
+					key,
+					valueEncrypted,
+					...flags,
+				})
+				.onConflictDoUpdate({
+					target: [envVar.scope, envVar.scopeId, envVar.key],
+					set: { valueEncrypted },
+				});
+		},
+		/** Queues a deployment as the api does: the row, then the event. */
+		async queue(
+			serviceId: string,
+			values: Partial<typeof deployment.$inferInsert> = {},
+		) {
+			const deploymentId = id(
+				await db
+					.insert(deployment)
+					.values({ serviceId, trigger: "api", ...values })
+					.returning(),
+			);
+			if (o.start)
+				await ctx.bus.publish(
+					"deployment.queued",
+					home.orgId,
+					{ type: "deployment", id: deploymentId },
+					{ serviceId },
+				);
+			return deploymentId;
+		},
+		row: async (deploymentId: string) => {
+			const [d] = await db
+				.select()
+				.from(deployment)
+				.where(eq(deployment.id, deploymentId));
+			if (!d) throw new Error("deployment vanished");
+			return d;
+		},
+		async finished(deploymentId: string) {
+			const d = await until(
+				`deployment ${deploymentId}`,
+				async () => {
+					const row = await t.row(deploymentId);
+					return isTerminal(row.status) && row;
+				},
+				90_000,
+			);
+			return { ...d, log: d.logPath ? await Bun.file(d.logPath).text() : "" };
+		},
+		async deploy(
+			serviceId: string,
+			values?: Partial<typeof deployment.$inferInsert>,
+		) {
+			const deploymentId = await t.queue(serviceId, values);
+			if (!o.start) await processService(ctx, serviceId);
+			return t.finished(deploymentId);
+		},
+		live: (serviceId: string) =>
+			ctx.docker.services.inspect(svcName(ctx, serviceId)),
+		async stop() {
+			await stopWorker();
+			if (hasDocker) removeDockerObjects(prefix);
+			rmSync(workDir, { recursive: true, force: true });
+		},
+	};
+	return t;
 }
 
-/** A one-commit git repo with a Dockerfile serving a static page on 8080. */
-export async function fixtureRepo(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), `${PREFIX}repo-`));
-	await writeFile(
-		join(dir, "Dockerfile"),
-		[
-			"FROM busybox:1.37",
-			"ARG LOGISTACK_COMMIT_SHA",
-			'RUN mkdir /www && echo built-by-buildkit > /www/index.html && echo "$LOGISTACK_COMMIT_SHA" > /www/commit',
-			'CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]',
-			"",
-		].join("\n"),
+/** The real api and a real agent for this Swarm node, for what the worker runs inside containers. */
+export async function startAgent(t: TestWorker) {
+	const { cfg } = t.ctx;
+	const [{ loadConfig: serverConfig }, { startServer }, serverLog] =
+		await Promise.all([
+			import("../../server/src/config.ts"),
+			import("../../server/src/index.ts"),
+			import("../../server/src/log.ts"),
+		]);
+	serverLog.setLogLevel("silent");
+	const enrollment = "e".repeat(64);
+	const api = await startServer(
+		serverConfig({
+			DATABASE_URL: cfg.DATABASE_URL,
+			REDIS_URL: cfg.REDIS_URL,
+			LOGISTACK_MASTER_KEY: cfg.LOGISTACK_MASTER_KEY,
+			BETTER_AUTH_SECRET: newMasterKey(),
+			BETTER_AUTH_URL: "http://localhost:3000",
+			WEB_ORIGIN: "http://localhost:5173",
+			PUBLIC_IP: "203.0.113.7",
+			LOG_LEVEL: "silent",
+			PORT: "0",
+			WEB_DIST_DIR: join(t.workDir, "no-web"),
+			LOGISTACK_AGENT_TOKEN: enrollment,
+		}),
 	);
-	const git = (...args: string[]) =>
-		sh(
-			"git",
-			"-C",
-			dir,
-			"-c",
-			"user.email=t@example.com",
-			"-c",
-			"user.name=t",
-			...args,
+	const nodeId = docker("info", "--format", "{{.Swarm.NodeID}}");
+	const agent = Bun.spawn(
+		["bun", join(import.meta.dir, "../../agent/src/index.ts")],
+		{
+			env: {
+				...process.env,
+				LOGISTACK_API_URL: `http://127.0.0.1:${api.server.port}`,
+				LOGISTACK_AGENT_TOKEN: enrollment,
+				LOGISTACK_AGENT_TOKEN_PATH: join(t.workDir, "node-token"),
+				LOGISTACK_NODE_ID: nodeId,
+				LOGISTACK_NODE_HOSTNAME: "test-node",
+				LOGISTACK_AGENT_INTERVAL_MS: "1000",
+				LOGISTACK_AGENT_METRICS_PORT: "0",
+			},
+			stdout: "ignore",
+			stderr: "ignore",
+		},
+	);
+	const stop = async () => {
+		agent.kill();
+		await agent.exited;
+		await api.stop();
+	};
+	try {
+		await until("the agent", () =>
+			api.agents.connected().some((n) => n.nodeId === nodeId),
 		);
-	git("init", "-q", "-b", "main");
-	git("add", ".");
-	git("commit", "-q", "-m", "fixture app");
-	return dir;
+	} catch (e) {
+		await stop();
+		throw e;
+	}
+	return { api, nodeId, stop };
 }
 
-export async function waitForDeployment(
-	db: Db,
-	id: string,
-	timeoutMs = 240_000,
-): Promise<typeof deployment.$inferSelect> {
-	const deadline = Date.now() + timeoutMs;
-	const seen: DeploymentStatus[] = [];
-	for (;;) {
-		const [d] = await db.select().from(deployment).where(eq(deployment.id, id));
-		if (d && seen.at(-1) !== d.status) seen.push(d.status);
-		if (d && isTerminal(d.status)) return Object.assign(d, { seen });
-		if (Date.now() > deadline)
-			throw new Error(`deployment ${id} stuck; saw ${seen.join(" -> ")}`);
-		await Bun.sleep(250);
-	}
+export const containerOf = async (t: TestWorker, serviceId: string) => {
+	const task = await until("a running task", () =>
+		locateTask(t.ctx, serviceId),
+	);
+	return docker(
+		...["ps", "-q", "--filter"],
+		`label=com.docker.swarm.task.id=${task.taskId}`,
+	);
+};
+
+export async function psql(t: TestWorker, serviceId: string, query: string) {
+	const argv = ["psql", "-U", "postgres", "-tAc", query];
+	const p = Bun.spawn(
+		["docker", "exec", await containerOf(t, serviceId), ...argv],
+		{ stderr: "inherit" },
+	);
+	return (await new Response(p.stdout).text()).trim();
 }
 
-/** Removes only objects whose name starts with PREFIX (and images built under it). */
-export async function cleanup(area = "worker") {
-	const PREFIX = `ls-test-${area}-`;
-	const ours = (n: string | undefined) =>
-		!!n?.replace(/^\//, "").startsWith(PREFIX);
-	const ignore = () => {};
-	for (const s of await docker.services.list({ name: [PREFIX] }))
-		if (ours(s.Spec.Name)) await docker.services.remove(s.ID).catch(ignore);
-	for (let i = 0; i < 40; i++) {
-		const left = (
-			await docker.containers.list({ name: [PREFIX] }, true)
-		).filter(
-			(c) =>
-				c.Names.some(ours) || ours(c.Labels["com.docker.swarm.service.name"]),
-		);
-		const tasks = left.filter((c) => c.Labels["com.docker.swarm.service.name"]);
-		for (const c of left.filter(
-			(c) => !c.Labels["com.docker.swarm.service.name"],
-		))
-			await docker.containers.remove(c.Id, true).catch(ignore);
-		if (!tasks.length) break;
-		await Bun.sleep(500);
-	}
-	for (const c of await docker.configs.list({ name: [PREFIX] }))
-		if (ours(c.Spec.Name)) await docker.configs.remove(c.ID).catch(ignore);
-	for (const s of await docker.secrets.list({ name: [PREFIX] }))
-		if (ours(s.Spec.Name)) await docker.secrets.remove(s.ID).catch(ignore);
-	for (const n of await docker.networks.list({ name: [PREFIX] }))
-		if (ours(n.Name)) await docker.networks.remove(n.Id).catch(ignore);
-	for (const v of await docker.volumes.list({ name: [PREFIX] }))
-		if (ours(v.Name)) await docker.volumes.remove(v.Name, true).catch(ignore);
-	const images = sh("docker", "images", "--format", "{{.Repository}}:{{.Tag}}")
-		.split("\n")
-		.filter(
-			(r) => r.startsWith("ls-local/") && !!r.split("/")[2]?.startsWith(PREFIX),
-		);
-	for (const ref of images) await docker.images.remove(ref, true).catch(ignore);
+export async function addPostgres(t: TestWorker, version: string) {
+	const serviceId = await t.addService({
+		...{ kind: "database", engine: "postgres" },
+		version: pinnedVersion("postgres", version),
+		...{ credentialsRef: "test", resources: {} },
+	});
+	await t.setEnv(serviceId, "POSTGRES_PASSWORD", "pg-secret");
+	const d = await t.deploy(serviceId);
+	if (d.status !== "healthy") throw new Error(`postgres: ${d.error}`);
+	return serviceId;
 }
+
+/** A page server that needs no build and stops at once. */
+export const webApp = (o: Partial<ApplicationSpec> = {}): ApplicationSpec => ({
+	kind: "application",
+	source: { type: "image", image: BUSYBOX },
+	build: { type: "image" },
+	ports: [],
+	replicas: 1,
+	resources: {},
+	command: ["sh", "-c", "exec httpd -f -p 8080 -h /tmp"],
+	placement: [],
+	...o,
+});

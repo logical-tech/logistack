@@ -129,7 +129,7 @@ Select **Run now** on a policy. The run appears under **Recent runs** and writes
 ## Pause, resume or delete a policy
 
 - Use the switch on a policy to pause it. **Next run** then shows **Paused**. Turn it back on to resume.
-- Select the trash icon to delete a policy. The policy and its run history are removed. Backups already in the bucket stay there and can be restored by hand.
+- Select the trash icon to delete a policy. The policy and its run history are removed. Backups already in the bucket stay there and can be restored by hand. A policy with encrypted backups can't be deleted while they exist, because it holds the only key LogiStack has for them: turn it off instead. Deleting the service, its stack, environment or project does delete the policy and that key.
 
 ## Turn on encryption later
 

@@ -41,13 +41,13 @@ const columns = col.columns([
 	col.display({
 		id: "service",
 		header: "Service",
-		meta: { className: "w-[26%] max-sm:w-[44%]" },
+		meta: { className: "w-[26%] @max-lg:w-[44%]" },
 		cell: ({ row: { original: d } }) => (
 			<div className="min-w-0">
 				<Link
-					to="/projects/$projectId"
-					params={{ projectId: d.project.id }}
-					search={{ env: d.environment.id }}
+					to="/projects/$projectId/services/$serviceId/deployments"
+					params={{ projectId: d.project.id, serviceId: d.service.id }}
+					search={{ d: d.id }}
 					className="block truncate font-medium hover:underline"
 				>
 					{d.service.name}
@@ -61,7 +61,7 @@ const columns = col.columns([
 	col.display({
 		id: "commit",
 		header: "Commit",
-		meta: { className: "max-md:hidden" },
+		meta: { className: "@max-lg:hidden" },
 		cell: ({ row: { original: d } }) =>
 			d.commitSha ? (
 				<div className="flex min-w-0 items-center gap-2">
@@ -84,7 +84,7 @@ const columns = col.columns([
 	}),
 	col.accessor("trigger", {
 		header: "Trigger",
-		meta: { className: "w-24 max-lg:hidden" },
+		meta: { className: "w-24 @max-3xl:hidden" },
 		cell: (c) => (
 			<span className="text-muted-foreground">{TRIGGER[c.getValue()]}</span>
 		),
@@ -92,7 +92,7 @@ const columns = col.columns([
 	col.display({
 		id: "duration",
 		header: "Duration",
-		meta: { className: "w-24 max-sm:hidden text-right" },
+		meta: { className: "w-24 @max-2xl:hidden text-right" },
 		cell: ({ row: { original: d } }) => <Duration d={d} />,
 	}),
 	// A queued deployment has not started; its age counts from when it was queued.
@@ -114,17 +114,20 @@ const columns = col.columns([
 
 export function DeploymentsTable({ data }: { data: DeploymentListItem[] }) {
 	return (
-		<DataTable
-			label="Recent deployments"
-			columns={columns}
-			data={data}
-			getRowId={(d) => d.id}
-			empty={
-				<span className="text-sm text-muted-foreground">
-					No deployments yet.
-				</span>
-			}
-		/>
+		// The width that counts is the panel's: on Home it shares the row with another column.
+		<div className="@container">
+			<DataTable
+				label="Recent deployments"
+				columns={columns}
+				data={data}
+				getRowId={(d) => d.id}
+				empty={
+					<span className="text-sm text-muted-foreground">
+						No deployments yet.
+					</span>
+				}
+			/>
+		</div>
 	);
 }
 

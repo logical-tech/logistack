@@ -1,15 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
 import {
-	ArrowRight,
-	DatabaseBackup,
-	Fingerprint,
-	type LucideIcon,
-	ServerCrash,
-	XCircle,
-} from "lucide-react";
+	type QueryKey,
+	type UseQueryOptions,
+	useQuery,
+} from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowRight, CircleHelp } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
 import { AnimatedNumber } from "@/components/animated-number";
 import { DeploymentsTable } from "@/components/deployments-table";
+import { attentionItems, missingChecks } from "@/components/home/attention";
 import { LiveUsage } from "@/components/monitoring/node-parts";
 import { Page, PageHeader } from "@/components/page-header";
 import { Panel, SkeletonRows } from "@/components/panel";
@@ -27,14 +26,12 @@ import type {
 	Overview,
 	ProjectSummary,
 } from "@/lib/api/types";
-import { daysUntil, relativeTime } from "@/lib/format";
 import {
 	projectHealth,
 	SERVICE_STATUS,
 	severityRank,
 	TONE_DOT,
 	TONE_TEXT,
-	type Tone,
 } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -57,16 +54,72 @@ const ORDER: ObservedStatus[] = [
 	"unknown",
 ];
 
-function ServicesPanel({ data }: { data: Overview | undefined }) {
+type Answer<T> = {
+	data: T | undefined;
+	error: Error | null;
+	loading: boolean;
+	fetching: boolean;
+	refetch: () => unknown;
+};
+
+/**
+ * A query that never had data goes back to pending on every retry and drops its error; this keeps
+ * the last one, so polling a server that is down doesn't flash placeholders.
+ */
+function useAnswer<T, K extends QueryKey>(
+	options: UseQueryOptions<T, Error, T, K>,
+): Answer<T> {
+	const { data, error, isPending, isFetching, refetch } = useQuery(options);
+	const last = useRef<Error | null>(null);
+	if (error || !isPending) last.current = error;
+	return {
+		data,
+		error: last.current,
+		loading: isPending && !last.current,
+		fetching: isFetching,
+		refetch,
+	};
+}
+
+/** What a panel shows until its data arrives: placeholders, or why there is none. */
+function Waiting({
+	query,
+	children,
+}: {
+	query: Answer<unknown>;
+	children: ReactNode;
+}) {
+	if (!query.error) return children;
+	return (
+		<div className="t-reveal grid justify-items-center gap-3 px-4 py-8 text-center">
+			<p className="text-sm text-muted-foreground text-pretty wrap-anywhere">
+				This couldn't load. {query.error.message}
+			</p>
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={query.fetching}
+				onClick={() => query.refetch()}
+			>
+				Try again
+			</Button>
+		</div>
+	);
+}
+
+function ServicesPanel({ query }: { query: Answer<Overview> }) {
+	const { data } = query;
 	const counts = data?.servicesByStatus;
 	const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
 	return (
 		<Panel id="services" title="Services" bodyClassName="p-4 sm:p-5">
 			{!counts ? (
-				<div className="grid gap-4" aria-hidden>
-					<span className="t-skel h-8 w-20 rounded bg-muted-foreground/15" />
-					<span className="t-skel h-2 rounded-full bg-muted-foreground/15" />
-				</div>
+				<Waiting query={query}>
+					<div className="grid gap-4" aria-hidden>
+						<span className="t-skel h-8 w-20 rounded bg-muted-foreground/15" />
+						<span className="t-skel h-2 rounded-full bg-muted-foreground/15" />
+					</div>
+				</Waiting>
 			) : (
 				<div className="t-reveal">
 					<div className="flex items-baseline gap-2">
@@ -99,13 +152,13 @@ function ServicesPanel({ data }: { data: Overview | undefined }) {
 							/>
 						))}
 					</div>
-					<dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
+					<dl className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(7rem,1fr))] gap-x-6 gap-y-2">
 						{ORDER.filter((s) => s !== "unknown" || counts[s]).map((s) => (
 							<div key={s} className="flex items-center gap-2 text-sm">
 								<span
 									aria-hidden
 									className={cn(
-										"size-2 rounded-full",
+										"size-2 shrink-0 rounded-full",
 										TONE_DOT[SERVICE_STATUS[s].tone],
 										s === "stopped" && "opacity-45",
 									)}
@@ -125,11 +178,8 @@ function ServicesPanel({ data }: { data: Overview | undefined }) {
 	);
 }
 
-function ProjectsPanel({
-	projects,
-}: {
-	projects: ProjectSummary[] | undefined;
-}) {
+function ProjectsPanel({ query }: { query: Answer<ProjectSummary[]> }) {
+	const { data: projects } = query;
 	const { data: folders = [] } = useQuery(foldersQuery);
 	const path = (p: ProjectSummary) => {
 		const f = folders.find((x) => x.id === p.folderId);
@@ -161,7 +211,9 @@ function ProjectsPanel({
 			}
 		>
 			{!projects ? (
-				<SkeletonRows rows={5} />
+				<Waiting query={query}>
+					<SkeletonRows rows={5} />
+				</Waiting>
 			) : projects.length === 0 ? (
 				<p className="t-reveal px-4 py-8 text-center text-sm text-muted-foreground">
 					No projects yet.
@@ -215,86 +267,30 @@ function ProjectsPanel({
 	);
 }
 
-type Attention = {
-	id: string;
-	icon: LucideIcon;
-	tone: Tone;
-	title: string;
-	detail: string;
-	when: string;
-	to?: { projectId: ProjectSummary["id"] };
-	node?: ClusterNode["id"];
-};
+/** Rows shown until someone asks for all: one broken backup destination can fail every backup. */
+const ATTENTION_ROWS = 8;
 
-function attentionItems(data: Overview, nodes: ClusterNode[]): Attention[] {
-	const items: Attention[] = [];
-	for (const d of data.recentDeployments) {
-		if (d.status !== "failed") continue;
-		items.push({
-			id: d.id,
-			icon: XCircle,
-			tone: "bad",
-			title: `${d.project.name} / ${d.service.name} failed to deploy`,
-			detail: d.error ?? "Deployment failed",
-			when: relativeTime(d.finishedAt ?? d.startedAt ?? d.createdAt),
-			to: { projectId: d.project.id },
-		});
-	}
-	for (const b of data.failedBackups) {
-		items.push({
-			id: b.id,
-			icon: DatabaseBackup,
-			tone: "bad",
-			title: `${b.kind === "verify" ? "Restore test" : "Backup"} failed: ${b.project.name} / ${b.service.name}`,
-			detail: b.error ?? "",
-			when: relativeTime(b.finishedAt ?? b.startedAt),
-			to: { projectId: b.project.id },
-		});
-	}
-	for (const n of nodes) {
-		if (n.status !== "down") continue;
-		const seen = n.lastSeenAt ? relativeTime(n.lastSeenAt) : "never";
-		items.push({
-			id: n.id,
-			icon: ServerCrash,
-			tone: "bad",
-			title: `${n.hostname} is not reporting`,
-			detail: `${n.address} · last seen ${seen}`,
-			when: seen,
-			node: n.id,
-		});
-	}
-	for (const c of data.expiringCertificates) {
-		const days = daysUntil(c.notAfter);
-		if (days > 30) continue;
-		items.push({
-			id: c.id,
-			icon: Fingerprint,
-			tone: days <= 7 ? "warn" : "idle",
-			title: `${c.name} expires in ${days} day${days === 1 ? "" : "s"}`,
-			detail:
-				c.source === "letsencrypt"
-					? "Let's Encrypt renewal hasn't succeeded yet"
-					: "Custom certificate: upload a renewed one",
-			when: new Date(c.notAfter).toLocaleDateString("en", {
-				month: "short",
-				day: "numeric",
-			}),
-		});
-	}
-	return items;
-}
-
-function AttentionPanel({ data }: { data: Overview | undefined }) {
-	const { data: nodes } = useQuery(nodesQuery);
-	const items = data && nodes ? attentionItems(data, nodes) : undefined;
+function AttentionPanel({
+	overview,
+	projects,
+	nodes,
+}: {
+	overview: Answer<Overview>;
+	projects: Answer<ProjectSummary[]>;
+	nodes: Answer<ClusterNode[]>;
+}) {
+	const [all, setAll] = useState(false);
+	const queries = [overview, projects, nodes];
+	const loading = queries.some((q) => q.loading);
+	const items = attentionItems(overview.data, nodes.data, projects.data);
+	const missing = missingChecks(overview, nodes, projects);
 	return (
 		<Panel
 			id="attention"
 			title={
 				<span className="flex items-center gap-2">
 					Needs attention
-					{items && items.length > 0 && (
+					{!loading && items.length > 0 && (
 						<span className="rounded-full bg-bad/12 px-1.5 text-xs font-medium tabular text-bad-text">
 							{items.length}
 						</span>
@@ -302,17 +298,47 @@ function AttentionPanel({ data }: { data: Overview | undefined }) {
 				</span>
 			}
 		>
-			{!items ? (
+			{loading ? (
 				<SkeletonRows rows={4} />
-			) : items.length === 0 ? (
+			) : items.length === 0 && !missing ? (
 				<p className="t-reveal px-4 py-8 text-center text-sm text-muted-foreground">
 					Nothing needs you right now.
 				</p>
 			) : (
 				<ul className="t-reveal divide-y">
-					{items.map((a) => {
-						const body = (
-							<>
+					{missing && (
+						<li role="status" className="flex items-start gap-3 px-4 py-3">
+							<CircleHelp
+								className={cn("mt-0.5 size-4 shrink-0", TONE_TEXT.warn)}
+								strokeWidth={1.75}
+								aria-hidden
+							/>
+							<div className="min-w-0 flex-1">
+								<p className="text-sm leading-5 font-medium text-pretty">
+									Not checked: {missing.what}
+								</p>
+								<p className="mt-0.5 text-xs text-muted-foreground wrap-anywhere">
+									{missing.why}
+								</p>
+							</div>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={queries.some((q) => q.fetching)}
+								onClick={() => {
+									for (const q of queries) void q.refetch();
+								}}
+							>
+								Try again
+							</Button>
+						</li>
+					)}
+					{items.slice(0, all ? undefined : ATTENTION_ROWS).map((a) => (
+						<li key={a.id}>
+							<Link
+								{...a.link}
+								className="flex items-start gap-3 px-4 py-3 transition-colors duration-(--duration-quick) hover:bg-muted/50"
+							>
 								<a.icon
 									className={cn("mt-0.5 size-4 shrink-0", TONE_TEXT[a.tone])}
 									strokeWidth={1.75}
@@ -322,49 +348,37 @@ function AttentionPanel({ data }: { data: Overview | undefined }) {
 									<span className="block text-sm leading-5 font-medium">
 										{a.title}
 									</span>
-									<span className="mt-0.5 line-clamp-2 block text-xs text-muted-foreground">
+									<span className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
 										{a.detail}
 									</span>
 								</span>
 								<span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
 									{a.when}
 								</span>
-							</>
-						);
-						const cls =
-							"flex items-start gap-3 px-4 py-3 transition-colors duration-(--duration-quick)";
-						return (
-							<li key={a.id}>
-								{a.to ? (
-									<Link
-										to="/projects/$projectId"
-										params={a.to}
-										className={cn(cls, "hover:bg-muted/50")}
-									>
-										{body}
-									</Link>
-								) : a.node ? (
-									<Link
-										to="/monitoring/nodes/$nodeId"
-										params={{ nodeId: a.node }}
-										className={cn(cls, "hover:bg-muted/50")}
-									>
-										{body}
-									</Link>
-								) : (
-									<div className={cls}>{body}</div>
-								)}
-							</li>
-						);
-					})}
+							</Link>
+						</li>
+					))}
+					{items.length > ATTENTION_ROWS && (
+						<li className="p-1.5">
+							<Button
+								variant="ghost"
+								size="sm"
+								className="w-full text-muted-foreground"
+								aria-expanded={all}
+								onClick={() => setAll(!all)}
+							>
+								{all ? "Show fewer" : `Show all ${items.length}`}
+							</Button>
+						</li>
+					)}
 				</ul>
 			)}
 		</Panel>
 	);
 }
 
-function NodesPanel() {
-	const { data: nodes } = useQuery(nodesQuery);
+function NodesPanel({ query }: { query: Answer<ClusterNode[]> }) {
+	const { data: nodes } = query;
 	return (
 		<Panel
 			id="nodes"
@@ -383,7 +397,9 @@ function NodesPanel() {
 			}
 		>
 			{!nodes ? (
-				<SkeletonRows rows={3} />
+				<Waiting query={query}>
+					<SkeletonRows rows={3} />
+				</Waiting>
 			) : nodes.length === 0 ? (
 				<div className="t-reveal grid justify-items-center gap-3 px-4 py-8 text-center">
 					<p className="text-sm text-muted-foreground">
@@ -459,8 +475,10 @@ function MigrationCallout() {
 }
 
 function Home() {
-	const { data } = useQuery(overviewQuery);
-	const { data: projects } = useQuery(projectsQuery);
+	const overview = useAnswer(overviewQuery);
+	const projects = useAnswer(projectsQuery);
+	const nodes = useAnswer(nodesQuery);
+	const attention = { overview, projects, nodes };
 
 	return (
 		<Page className="max-w-7xl">
@@ -478,26 +496,28 @@ function Home() {
 			<MigrationCallout />
 			<div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_24rem]">
 				<div className="grid min-w-0 content-start gap-6">
-					<ServicesPanel data={data} />
+					<ServicesPanel query={overview} />
 					<div className="lg:hidden">
-						<AttentionPanel data={data} />
+						<AttentionPanel {...attention} />
 					</div>
-					<ProjectsPanel projects={projects} />
+					<ProjectsPanel query={projects} />
 					<Panel id="deployments" title="Recent deployments">
-						{!data ? (
-							<SkeletonRows rows={6} />
+						{!overview.data ? (
+							<Waiting query={overview}>
+								<SkeletonRows rows={6} />
+							</Waiting>
 						) : (
 							<div className="t-reveal">
-								<DeploymentsTable data={data.recentDeployments} />
+								<DeploymentsTable data={overview.data.recentDeployments} />
 							</div>
 						)}
 					</Panel>
 				</div>
 				<div className="grid min-w-0 content-start gap-6">
 					<div className="max-lg:hidden">
-						<AttentionPanel data={data} />
+						<AttentionPanel {...attention} />
 					</div>
-					<NodesPanel />
+					<NodesPanel query={nodes} />
 				</div>
 			</div>
 		</Page>

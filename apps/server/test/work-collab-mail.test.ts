@@ -108,7 +108,7 @@ describe.skipIf(!hasDocker)("instance mail and email delivery", () => {
 	let d: WorkMailDeps;
 
 	beforeAll(async () => {
-		f = await collabFixture("wcol-ml");
+		f = await collabFixture();
 		mailer.send = async (config, message) => {
 			sent.push({ config, message });
 		};

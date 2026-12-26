@@ -210,6 +210,9 @@ export function createDockerClient(opts: DockerClientOptions = {}) {
 
 		tasks: {
 			list: (filters?: Filters) => get<Task[]>("/tasks", { filters }),
+			/** Served through the manager whatever node the task ran on, also after it stopped. */
+			logs: (taskId: string, o: LogOptions = {}) =>
+				logs(`/tasks/${id(taskId)}/logs`, o),
 		},
 
 		containers: {
@@ -228,8 +231,9 @@ export function createDockerClient(opts: DockerClientOptions = {}) {
 				post<void>(`/containers/${id(containerId)}/stop`, undefined, {
 					query: { t: String(timeoutS) },
 				}),
-			remove: (containerId: string, force = false) =>
-				del(`/containers/${id(containerId)}`, { force }),
+			/** `volumes` also deletes the anonymous volumes its image declared: only for our own throwaway containers. */
+			remove: (containerId: string, force = false, volumes = false) =>
+				del(`/containers/${id(containerId)}`, { force, v: volumes }),
 			/** Changes a running or stopped container's restart policy. */
 			setRestartPolicy: (containerId: string, policy: ContainerRestartPolicy) =>
 				post<unknown>(`/containers/${id(containerId)}/update`, {

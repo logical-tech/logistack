@@ -19,7 +19,7 @@ describe.skipIf(!hasDocker)("local proxy api", () => {
 	});
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "homeproxy", label: "homeproxy" });
+		h = await startHarness();
 		orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		cookie = await h.signIn(owner.email, owner.password);

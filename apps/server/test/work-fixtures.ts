@@ -32,8 +32,8 @@ export type Call = (
 
 export type World = Awaited<ReturnType<typeof startWorld>>;
 
-export async function startWorld(area: string) {
-	const h: Harness = await startHarness({ area, label: area });
+export async function startWorld() {
+	const h: Harness = await startHarness();
 	try {
 		const { db } = h.deps;
 		const setup = await h.call("POST", "/api/setup", { body: setupBody });

@@ -25,6 +25,7 @@ import {
 } from "@/components/service/load-balancer-form";
 import { UploadTray, useUploads } from "@/components/storage/uploads";
 import { Button } from "@/components/ui/button";
+import { UnsavedGuard } from "@/components/unsaved-guard";
 import {
 	type ConfigFile,
 	filesApi,
@@ -336,6 +337,7 @@ function ConfigEditor({
 				</div>
 			)}
 
+			<UnsavedGuard dirty={dirty && !save.isPending} />
 			<div className="flex items-center justify-end gap-2">
 				{dirty && (
 					<Button variant="ghost" onClick={discard} disabled={save.isPending}>

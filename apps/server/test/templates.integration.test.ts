@@ -68,7 +68,7 @@ describe.skipIf(!enabled)("template deploy on the real Swarm", () => {
 
 	beforeAll(async () => {
 		await cleanup();
-		h = await startHarness({ area: "tpl", label: "tpl" });
+		h = await startHarness();
 		for (const net of ["control", "ingress"])
 			docker(
 				"network",

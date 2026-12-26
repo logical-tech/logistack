@@ -78,14 +78,14 @@ describe.skipIf(!hasDocker)("AI gateway", () => {
 		setPriceCatalog({
 			acme: { models: { ok: { cost: { input: 1, output: 2 } } } },
 		});
-		h = await startHarness({ area: "ai", label: "ai" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		await h.call("PATCH", "/api/instance/settings", {
 			...as(),
 			body: { allowPrivateHosts: true },
 		});
-	});
+	}, 60_000);
 	afterAll(async () => {
 		upstream.server.stop(true);
 		await h?.close();

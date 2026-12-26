@@ -4,12 +4,9 @@ import { and, eq } from "drizzle-orm";
 import { ensureWorkProject, nextTaskNumber } from "../src/work/context.ts";
 import { type Harness, owner, setupBody, startHarness } from "./harness.ts";
 
-/** A harness with its own containers (`ls-test-work-extras-b-<area>-*`), set up and signed in as the owner. */
-export async function workHarness(area: string) {
-	const h = await startHarness({
-		area: `work-extras-b-${area}`,
-		label: `work-extras-b-${area}`,
-	});
+/** Set up and signed in as the owner. */
+export async function workHarness() {
+	const h = await startHarness();
 	const setup = await h.call("POST", "/api/setup", { body: setupBody });
 	const cookie = await h.signIn(owner.email, owner.password);
 	const as = (c = cookie) => ({ headers: { cookie: c } });

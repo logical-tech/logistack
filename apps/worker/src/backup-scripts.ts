@@ -110,5 +110,8 @@ const ensureZstd =
 /** Archives /data (mounted read-only) to stdout. */
 export const volumeBackupScript = `set -e -o pipefail\n${ensureZstd}\ntar -C /data -cf - . | zstd -q -T0 -3 -c\n`;
 
+/** Reads the archive on stdin to its end without writing anything; fails when it is damaged. */
+export const volumeCheckScript = `set -e -o pipefail\n${ensureZstd}\nzstd -q -dc | tar -tf - >/dev/null`;
+
 /** Empties /data, then unpacks the archive on stdin into it. */
 export const volumeRestoreScript = `set -e -o pipefail\n${ensureZstd}\nfind /data -mindepth 1 -delete\nzstd -q -dc | tar -xf - -C /data`;

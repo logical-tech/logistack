@@ -1,13 +1,12 @@
 import type { StackDetail } from "../stacks";
 import type {
-	BackupRunListItem,
-	CertificateSummary,
 	Deployment,
 	DeploymentStatus,
 	DeploymentTrigger,
 	Environment,
 	EnvironmentKind,
 	Folder,
+	HomeFault,
 	ObservedStatus,
 	Project,
 	Service,
@@ -28,9 +27,7 @@ export type MockDb = {
 	environments: Environment[];
 	services: Service[];
 	deployments: Deployment[];
-	certificates: CertificateSummary[];
-	backupRuns: Omit<BackupRunListItem, "service" | "project">[];
-	backupServiceIds: Record<string, Service["id"]>;
+	faults: HomeFault[];
 	setupCompleted: boolean;
 	publicIp: string;
 };
@@ -811,24 +808,42 @@ export function createMockDb(): MockDb {
 		}
 	}
 
-	const certificates: CertificateSummary[] = [
+	const at = (id: string) => {
+		const serviceId = byId(id);
+		const svc = services.find((x) => x.id === serviceId);
+		const env = environments.find((e) => e.id === svc?.environmentId);
+		const project = projects.find((p) => p.id === env?.projectId);
+		if (!svc || !project) throw new Error(`mock: ${id} has no project`);
+		return {
+			name: svc.name,
+			service: { id: svc.id, name: svc.name },
+			project: { id: project.id, name: project.name },
+		};
+	};
+	const faults: HomeFault[] = [
 		{
-			id: "crt_booking",
-			name: "booking.nordwind.de",
-			source: "letsencrypt",
-			notAfter: ahead(6),
+			kind: "backup",
+			id: "bkp_ch",
+			...at("svc_analytics_production_clickhouse"),
+			since: ago(201),
+			error:
+				"S3 upload failed: 403 SignatureDoesNotMatch (r2.cloudflarestorage.com)",
 		},
 		{
+			kind: "restore_test",
+			id: "bkp_pg",
+			...at("svc_booking_production_postgres"),
+			since: ago(371),
+			error: 'Restore test: pg_restore exited 1, relation "quotes" missing',
+		},
+		{
+			kind: "uploaded_certificate",
 			id: "crt_acme_wild",
 			name: "*.acme-retail.it",
-			source: "custom",
-			notAfter: ahead(11),
-		},
-		{
-			id: "crt_rossi",
-			name: "cms.studiorossi.it",
-			source: "letsencrypt",
-			notAfter: ahead(24),
+			project: null,
+			service: null,
+			since: ahead(11),
+			error: null,
 		},
 	];
 
@@ -839,30 +854,7 @@ export function createMockDb(): MockDb {
 		environments,
 		services,
 		deployments,
-		certificates,
-		backupRuns: [
-			{
-				id: "bkr_ch_0311",
-				status: "failed",
-				kind: "backup",
-				startedAt: ago(205),
-				finishedAt: ago(201),
-				error:
-					"S3 upload failed: 403 SignatureDoesNotMatch (r2.cloudflarestorage.com)",
-			},
-			{
-				id: "bkr_pg_0311",
-				status: "failed",
-				kind: "verify",
-				startedAt: ago(380),
-				finishedAt: ago(371),
-				error: 'Restore test: pg_restore exited 1, relation "quotes" missing',
-			},
-		],
-		backupServiceIds: {
-			bkr_ch_0311: byId("svc_analytics_production_clickhouse"),
-			bkr_pg_0311: byId("svc_booking_production_postgres"),
-		},
+		faults,
 		setupCompleted: true,
 		publicIp: "49.12.88.7",
 	};

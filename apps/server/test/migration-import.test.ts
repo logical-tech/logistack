@@ -231,7 +231,7 @@ describe.skipIf(!hasDocker)("importing a Dokploy migration", () => {
 	});
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "migimport", label: "migimport" });
+		h = await startHarness();
 		orgId = (await h.call("POST", "/api/setup", { body: setupBody })).json
 			.organizationId;
 		migrationId = await planMigration(

@@ -36,7 +36,7 @@ describe.skipIf(!hasDocker)("secrets phase 2", () => {
 	const load = (id = serviceId) => loadService(h.deps, id, { gitAuth: false });
 
 	beforeAll(async () => {
-		h = await startHarness({ area: "secrets2", label: "secrets2" });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		orgId = (await call("GET", "/organization")).json.id;

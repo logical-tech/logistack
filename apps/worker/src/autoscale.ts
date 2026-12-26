@@ -4,24 +4,23 @@ import type {
 } from "@logistack/contracts";
 import {
 	decideScale,
-	isTerminal,
 	SCALE_DOWN_WINDOW_SEC,
 	SCALE_UP_WINDOW_SEC,
 	type Usage,
 } from "@logistack/core";
 import {
 	auditLog,
-	deployment,
 	environment,
 	project,
 	service,
 	serviceAutoscale,
 	serviceStatus,
 } from "@logistack/db";
-import { and, eq, inArray, sql as q } from "drizzle-orm";
+import { and, eq, sql as q } from "drizzle-orm";
 import { pausedServices } from "./backups.ts";
 import { log } from "./bus.ts";
 import type { Ctx } from "./ctx.ts";
+import { deployingServices } from "./deploy.ts";
 import type { Sql } from "./metrics-store.ts";
 import { enqueueReconcile } from "./queues.ts";
 
@@ -80,13 +79,7 @@ export async function autoscalePass(
 		);
 	if (!rows.length) return [];
 	const ids = rows.map((r) => r.a.serviceId);
-	const deployments = await ctx.db
-		.select({ serviceId: deployment.serviceId, status: deployment.status })
-		.from(deployment)
-		.where(inArray(deployment.serviceId, ids));
-	const busy = new Set(
-		deployments.filter((d) => !isTerminal(d.status)).map((d) => d.serviceId),
-	);
+	const busy = await deployingServices(ctx.db, ids);
 	const paused = await pausedServices(ctx, ids);
 
 	const sql = ctx.db.$client;

@@ -79,7 +79,7 @@ describe.skipIf(!hasDocker)("external secrets (Vault)", () => {
 	beforeAll(async () => {
 		vaultUrl = await startVault();
 		await kv({ password: "pw-one", user: "app" });
-		h = await startHarness({ area: AREA, label: AREA });
+		h = await startHarness();
 		await h.call("POST", "/api/setup", { body: setupBody });
 		cookie = await h.signIn(owner.email, owner.password);
 		// Vault listens on loopback over http: allowed only once private hosts are.

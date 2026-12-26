@@ -5,6 +5,7 @@
 import type {
 	DatabaseAccessList,
 	DatabaseAccessView,
+	DatabaseLogin,
 	DatabaseUpgradeView,
 	PortForwardInput,
 	PublicAccessInput,
@@ -19,6 +20,7 @@ import { client } from "./client";
 import { done, ok } from "./http";
 
 export type DatabaseOpsApi = {
+	login(id: string): Promise<DatabaseLogin>;
 	access(id: string): Promise<DatabaseAccessList>;
 	/** 403 without admin, 409 when the port is taken on the database's node. */
 	setPublic(id: string, input: PublicAccessInput): Promise<DatabaseAccessView>;
@@ -33,6 +35,7 @@ export type DatabaseOpsApi = {
 const d = client.api.databases[":id"];
 
 const http: DatabaseOpsApi = {
+	login: (id) => ok(d.login.$get({ param: { id } })),
 	access: (id) =>
 		ok(d.access.$get({ param: { id } })) as Promise<DatabaseAccessList>,
 	setPublic: (id, json) =>
@@ -59,6 +62,12 @@ export const databaseOpsApi: DatabaseOpsApi = isMock
 	: http;
 
 const key = (id: string) => ["database-ops", id] as const;
+
+export const loginQuery = (id: string) =>
+	queryOptions({
+		queryKey: [...key(id), "login"],
+		queryFn: () => databaseOpsApi.login(id),
+	});
 
 /** Polls while something is converging: a gateway starting, a certificate pending, an upgrade running. */
 export const accessQuery = (id: string) =>

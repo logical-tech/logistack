@@ -55,9 +55,9 @@ function columns(actions: {
 		col.display({
 			id: "hostname",
 			header: "Domain",
-			meta: { className: "w-[34%] max-md:w-[56%]" },
+			meta: { className: "w-[34%] max-md:w-auto" },
 			cell: ({ row: { original: d } }) => (
-				<div className="min-w-0">
+				<div className="min-w-0 py-1.5">
 					<a
 						href={`${d.https ? "https" : "http"}://${d.hostname.replace(/^\*\./, "")}${d.pathPrefix ?? ""}`}
 						target="_blank"
@@ -84,25 +84,24 @@ function columns(actions: {
 						{d.service.name} · {d.project.name} · {d.environment.name}
 						{d.redirectTo && ` · redirects to ${d.redirectTo}`}
 					</Link>
+					<StatusLabel
+						meta={DOMAIN_STATUS[d.status]}
+						className="mt-0.5 text-xs md:hidden"
+					/>
+					{d.statusMessage && (
+						<p className="mt-0.5 text-xs whitespace-normal wrap-anywhere text-bad-text">
+							{d.statusMessage}
+						</p>
+					)}
 				</div>
 			),
 		}),
 		col.display({
 			id: "status",
 			header: "Status",
-			meta: { className: "w-[19%] max-md:w-auto" },
+			meta: { className: "w-[19%] max-md:hidden" },
 			cell: ({ row: { original: d } }) => (
-				<div className="min-w-0">
-					<StatusLabel meta={DOMAIN_STATUS[d.status]} />
-					{d.statusMessage && (
-						<span
-							className="block truncate text-xs text-bad-text"
-							title={d.statusMessage}
-						>
-							{d.statusMessage}
-						</span>
-					)}
-				</div>
+				<StatusLabel meta={DOMAIN_STATUS[d.status]} />
 			),
 		}),
 		col.display({
