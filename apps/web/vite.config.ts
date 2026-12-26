@@ -16,6 +16,27 @@ export default defineConfig({
 	resolve: {
 		alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
 	},
+	build: {
+		rolldownOptions: {
+			output: {
+				// One file each for the code every page loads, not hundreds of small ones. Only what the
+				// entry imports statically: pulling dependencies in would drag lazy routes along.
+				// Not for a mock build: the API modules await the fixtures, which import them back.
+				codeSplitting: process.env.VITE_API_MOCK === "1" || {
+					includeDependenciesRecursively: false,
+					groups: [
+						{
+							name: "vendor",
+							tags: ["$initial"],
+							test: /node_modules/,
+							priority: 1,
+						},
+						{ name: "app", tags: ["$initial"] },
+					],
+				},
+			},
+		},
+	},
 	server: {
 		port: 5173,
 		proxy: {
