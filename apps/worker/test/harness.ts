@@ -311,6 +311,12 @@ export async function testWorker(area: string, o: Options = {}) {
 		async stop() {
 			await stopWorker();
 			if (hasDocker) removeDockerObjects(prefix);
+			// Containers leave files of root's in it, which a test run on Linux may not remove.
+			if (o.swarm && hasDocker)
+				docker(
+					...["run", "--rm", "-v", `${workDir}:/w`, BUSYBOX],
+					...["find", "/w", "-mindepth", "1", "-delete"],
+				);
 			rmSync(workDir, { recursive: true, force: true });
 		},
 	};

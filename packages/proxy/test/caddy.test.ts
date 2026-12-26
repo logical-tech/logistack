@@ -80,7 +80,7 @@ describe.skipIf(!hasDocker)("the compiled config in a real Caddy", () => {
 					{
 						headers: { host: hostname, ...headers },
 						redirect: "manual",
-						tls: { rejectUnauthorized: false },
+						tls: { rejectUnauthorized: false, serverName: hostname },
 					},
 				);
 				return {

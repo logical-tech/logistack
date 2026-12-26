@@ -86,6 +86,9 @@ describe.skipIf(!hasSwarm)("instance update", () => {
 			'#!/bin/sh\necho "$* secret=$SECRET" >> /out/ran\nif [ -f /out/fail ]; then echo no such column; exit 3; fi\n',
 		);
 		chmodSync(bun, 0o755);
+		for (const image of ["busybox:1.37", "alpine:3.22"])
+			if (Bun.spawnSync(["docker", "image", "inspect", image]).exitCode)
+				docker("pull", "-q", image);
 		for (const [tag, image] of [
 			...[
 				["1", "busybox:1.37"],

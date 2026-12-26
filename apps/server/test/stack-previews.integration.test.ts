@@ -51,7 +51,7 @@ function docker(...args: string[]): string {
 	return p.stdout.toString().trim();
 }
 const ours = (kind: string) =>
-	docker(kind, "ls", "--filter", `name=${PREFIX}`, "--format", "{{.Name}}")
+	docker(kind, "ls", "--format", "{{.Name}}")
 		.split("\n")
 		.filter((n) => n.startsWith(PREFIX));
 

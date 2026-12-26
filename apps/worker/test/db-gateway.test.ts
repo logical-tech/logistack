@@ -91,16 +91,26 @@ async function probe(port: number, ssl: unknown) {
 
 const verified = () => ({ ca: certPem, servername: "db.test" });
 
-/**
- * Sends a plain (no SSLRequest) Postgres startup packet and reports whether anything answered
- * before the socket closed. A client library would retry a dropped connection forever.
- */
-async function plainStartup(port: number): Promise<"answered" | "closed"> {
+/** Asks Postgres for TLS. */
+const SSL_REQUEST = new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47]);
+/** Starts a Postgres session without asking for TLS. */
+const PLAIN_STARTUP = (() => {
 	const params = "user\0postgres\0database\0postgres\0\0";
 	const packet = Buffer.alloc(8 + params.length);
 	packet.writeInt32BE(packet.length, 0);
 	packet.writeInt32BE(196608, 4); // protocol 3.0
 	packet.write(params, 8, "latin1");
+	return packet;
+})();
+
+/**
+ * Sends a client's first packet and reports whether anything answered before the socket closed.
+ * A client library would retry a dropped connection forever.
+ */
+async function opening(
+	port: number,
+	packet: Uint8Array,
+): Promise<"answered" | "closed"> {
 	return new Promise((resolve) => {
 		let answered = false;
 		Bun.connect({
@@ -227,7 +237,7 @@ describe.skipIf(!hasSwarm)("database gateway and org network", () => {
 
 	test("the database serves TLS beside plain, so internal clients are unchanged", async () => {
 		expect(await probe(HOST_PORT, false)).toEqual({ ok: true, tls: false });
-		expect(await plainStartup(HOST_PORT)).toBe("answered");
+		expect(await opening(HOST_PORT, PLAIN_STARTUP)).toBe("answered");
 		expect(await probe(HOST_PORT, verified())).toEqual({ ok: true, tls: true });
 	});
 
@@ -240,7 +250,7 @@ describe.skipIf(!hasSwarm)("database gateway and org network", () => {
 			allow: ["127.0.0.1/32"],
 		});
 		try {
-			expect(await plainStartup(gw.port)).toBe("closed");
+			expect(await opening(gw.port, PLAIN_STARTUP)).toBe("closed");
 			// The certificate verifies against its name: this is what `sslmode=verify-full` checks.
 			expect(await probe(gw.port, verified())).toEqual({ ok: true, tls: true });
 		} finally {
@@ -257,7 +267,7 @@ describe.skipIf(!hasSwarm)("database gateway and org network", () => {
 			allow: ["192.0.2.0/24", "2001:db8::/32"],
 		});
 		try {
-			expect((await probe(gw.port, verified())).ok).toBe(false);
+			expect(await opening(gw.port, SSL_REQUEST)).toBe("closed");
 		} finally {
 			gw.stop();
 		}
@@ -280,8 +290,7 @@ describe.skipIf(!hasSwarm)("database gateway and org network", () => {
 				hostname: "127.0.0.1",
 				port: gw.port,
 				socket: {
-					open: (sock) =>
-						void sock.write(new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47])),
+					open: (sock) => void sock.write(SSL_REQUEST),
 					data: (_s, d) => {
 						answer += String.fromCharCode(...d);
 					},

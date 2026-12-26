@@ -25,10 +25,9 @@ function sweep(prefix: string) {
 	}
 	const swarm =
 		docker("info", "--format", "{{.Swarm.LocalNodeState}}") === "active";
+	// Not `--filter name=`: for a Swarm network Docker 28 matches whole names only.
 	const named = (...args: string[]) =>
-		names(...args, "--filter", `name=${prefix}`).filter((n) =>
-			n.startsWith(prefix),
-		);
+		names(...args).filter((n) => n.startsWith(prefix));
 	const objects = (kind: string) =>
 		named(kind, "ls", "--format", "{{.Name}}").map((n) => [kind, n] as const);
 	const images = () =>

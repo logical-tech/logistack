@@ -110,6 +110,12 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 				.values({ organizationId: t.orgId, source, status: "imported" })
 				.returning(),
 		);
+	/** What an archive holds; only root may read it. */
+	const archived = (dir: string, file: string) =>
+		docker(
+			...["run", "--rm", "-v", `${dir}:/a:ro`, BUSYBOX],
+			...["tar", "-tzf", `/a/${file}`],
+		);
 	const live = async (serviceId: string) => {
 		const mode = (await t.live(serviceId)).Spec.Mode;
 		return mode && "Replicated" in mode ? mode.Replicated.Replicas : null;
@@ -396,13 +402,9 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 		const state = await decommission(ctx, of);
 		expect(state?.result).toMatchObject({ status: "done" });
 		const dir = state?.archive?.path ?? "";
-		const tar = Bun.spawnSync([
-			"tar",
-			"-tzf",
-			join(dir, "data-coolify.tar.gz"),
-		]);
-		expect(tar.stdout.toString()).toContain(".env");
-		expect(tar.stdout.toString()).not.toContain("huge.dump");
+		const files = archived(dir, "data-coolify.tar.gz");
+		expect(files).toContain(".env");
+		expect(files).not.toContain("huge.dump");
 		const restored = docker(
 			...["run", "--rm", "-v", `${dir}:/a:ro`, "--entrypoint", "pg_restore"],
 			...["--tmpfs", "/var/lib/postgresql/data", PG],
@@ -552,8 +554,7 @@ describe.skipIf(!hasSwarm)("migration from another platform", () => {
 			...["-f", "-", "/a/dokploy.dump"],
 		);
 		expect(restored).toContain("kept-row");
-		const tar = Bun.spawnSync(["tar", "-tzf", join(dir, "etc-dokploy.tar.gz")]);
-		expect(tar.stdout.toString()).toContain("traefik.yml");
+		expect(archived(dir, "etc-dokploy.tar.gz")).toContain("traefik.yml");
 
 		for (const s of ["pg", "core", "shop", "web", "off"])
 			expect([s, exists("service", n(s))]).toEqual([s, false]);
