@@ -18,9 +18,12 @@ import {
 	deploymentsQuery,
 	isRunning,
 	overviewQuery,
+	runningInstead,
+	type ServiceOverview,
 	useLogStream,
 	useServiceMutation,
 } from "@/lib/api/service-ops";
+import type { ProjectId } from "@/lib/api/types";
 import { formatDuration, relativeTime, shortImage } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
@@ -164,7 +167,8 @@ function DeploymentsTab() {
 				<Detail
 					key={selected.id}
 					d={selected}
-					isCurrent={selected.id === service?.current?.id}
+					service={service}
+					projectId={projectId}
 					back={
 						mobile && (
 							<Button variant="ghost" size="sm" asChild>
@@ -183,11 +187,13 @@ function DeploymentsTab() {
 
 function Detail({
 	d,
-	isCurrent,
+	service,
+	projectId,
 	back,
 }: {
 	d: DeploymentRow;
-	isCurrent: boolean;
+	service: ServiceOverview | undefined;
+	projectId: ProjectId;
 	back: ReactNode;
 }) {
 	const navigate = useNavigate({ from: Route.fullPath });
@@ -200,7 +206,8 @@ function Detail({
 		api.serviceOps.rollback(d.id),
 	);
 	const running = isRunning(d);
-	const canRollback = d.status === "healthy" && !!d.imageRef && !isCurrent;
+	const canRollback =
+		d.status === "healthy" && !!d.imageRef && d.id !== service?.current?.id;
 
 	return (
 		<section
@@ -263,9 +270,28 @@ function Detail({
 				</div>
 			</div>
 			{d.error && (
-				<p className="rounded-lg bg-[color-mix(in_oklch,var(--bad)_10%,transparent)] px-3 py-2 text-sm text-bad-text">
-					{d.error}
-				</p>
+				<div className="grid gap-1 rounded-lg bg-[color-mix(in_oklch,var(--bad)_10%,transparent)] px-3 py-2 text-sm">
+					<p className="wrap-anywhere text-bad-text">{d.error}</p>
+					{service && d.id === service.latest?.id && (
+						<p className="text-pretty">
+							{runningInstead(service)}
+							{d.imageRef && (
+								<>
+									{" "}
+									If the app started, its own logs may say why:{" "}
+									<Link
+										to="/projects/$projectId/services/$serviceId/logs"
+										params={{ projectId, serviceId: service.id }}
+										className="font-medium underline underline-offset-4"
+									>
+										open the service logs
+									</Link>
+									.
+								</>
+							)}
+						</p>
+					)}
+				</div>
 			)}
 			{d.warning && (
 				<p className="rounded-lg bg-[color-mix(in_oklch,var(--warn)_12%,transparent)] px-3 py-2 text-sm text-warn-text">

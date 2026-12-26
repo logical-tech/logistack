@@ -43,6 +43,16 @@ const STEPS = [
 ];
 
 export const mockDatabaseOps: DatabaseOpsApi = {
+	login: (id) =>
+		wait(
+			id.includes("redis")
+				? { user: "", database: "0", passwordKey: "REDIS_PASSWORD" }
+				: {
+						user: "postgres",
+						database: "postgres",
+						passwordKey: "POSTGRES_PASSWORD",
+					},
+		),
 	access: (id) =>
 		wait({
 			access: listOf(id),

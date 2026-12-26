@@ -116,6 +116,26 @@ const desiredReplicas = (
 			? (scaled ?? row.spec.replicas)
 			: 1;
 
+/** Pure: what `service_status.tasks` keeps of the tasks that should be running. */
+export const taskViews = (
+	tasks: Pick<
+		Task,
+		"ID" | "Slot" | "NodeID" | "DesiredState" | "Status" | "Spec"
+	>[],
+) =>
+	tasks
+		.filter((t) => t.DesiredState === "running")
+		.map((t) => ({
+			id: t.ID,
+			slot: t.Slot ?? null,
+			nodeId: t.NodeID ?? null,
+			state: t.Status.State,
+			message: t.Status.Message,
+			error: t.Status.Err ?? null,
+			at: t.Status.Timestamp,
+			deployment: t.Spec.ContainerSpec.Labels?.["logistack.deployment"] ?? null,
+		}));
+
 async function writeStatus(
 	ctx: Ctx,
 	{ service: row, organizationId, autoscale, status: prev }: Row,
@@ -130,24 +150,13 @@ async function writeStatus(
 		tasks,
 		...(svc?.UpdateStatus ? { updateState: svc.UpdateStatus.State } : {}),
 	});
-	const taskView = tasks
-		.filter((t) => t.DesiredState === "running")
-		.map((t) => ({
-			id: t.ID,
-			slot: t.Slot ?? null,
-			nodeId: t.NodeID ?? null,
-			state: t.Status.State,
-			message: t.Status.Message,
-			error: t.Status.Err ?? null,
-			at: t.Status.Timestamp,
-		}));
 	const loop =
 		desired > 0 ? crashLoop(tasks, prev?.crashLoop ?? null, Date.now()) : null;
 	const next = {
 		observed,
 		replicasRunning: running,
 		replicasDesired: desired,
-		tasks: taskView,
+		tasks: taskViews(tasks),
 		crashLoop: loop,
 		observedAt: new Date(),
 	};
