@@ -33,6 +33,7 @@ import { and, asc, desc, eq, inArray, ne, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { deploymentColumns } from "../columns.ts";
 import type { Env } from "../env.ts";
 import { Failure, one } from "../errors.ts";
 import { envelope } from "../events.ts";
@@ -190,7 +191,7 @@ const ServicePatch = patchOf(
 export async function listServices(db: Pick<Db, "select">, where: SQL) {
 	// One index probe per service, not every deployment they ever had. NULLS LAST matches the index.
 	const latest = db
-		.select()
+		.select(deploymentColumns)
 		.from(deployment)
 		.where(
 			and(
@@ -578,7 +579,7 @@ export const services = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(deploymentColumns)
 				.from(deployment)
 				.where(eq(deployment.serviceId, c.req.valid("param").id))
 				.orderBy(desc(deployment.createdAt))
@@ -598,7 +599,7 @@ export const services = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(deploymentColumns)
 				.from(deployment)
 				.where(eq(deployment.id, c.req.valid("param").id));
 			return c.json(one(rows, "deployment"), 200);
@@ -631,7 +632,7 @@ export const services = router()
 						serviceId,
 						trigger: actor.kind === "user" ? "manual" : "api",
 					})
-					.returning(),
+					.returning(deploymentColumns),
 			);
 			c.set("auditResourceId", row.id);
 			await c.var.deps.bus.publishEvent(

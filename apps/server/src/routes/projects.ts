@@ -8,6 +8,7 @@ import { environment, project, service, serviceStatus } from "@logistack/db";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { requireActor } from "../actor.ts";
 import { auditInTx, mutation } from "../audit.ts";
+import { projectColumns } from "../columns.ts";
 import { one } from "../errors.ts";
 import {
 	body,
@@ -123,7 +124,7 @@ export const projects = router()
 			const { folderId, archived } = c.req.valid("query");
 			const { db } = c.var.deps;
 			const rows = await db
-				.select()
+				.select(projectColumns)
 				.from(project)
 				.where(
 					and(
@@ -213,7 +214,7 @@ export const projects = router()
 							slug: input.slug ?? slugify(input.name),
 							description: input.description ?? null,
 						})
-						.returning(),
+						.returning(projectColumns),
 				);
 				await tx.insert(environment).values({
 					projectId: created.id,
@@ -240,7 +241,7 @@ export const projects = router()
 		}),
 		async (c) => {
 			const rows = await c.var.deps.db
-				.select()
+				.select(projectColumns)
 				.from(project)
 				.where(eq(project.id, c.req.valid("param").id));
 			return c.json(one(rows, "project"), 200);
@@ -273,7 +274,7 @@ export const projects = router()
 					.update(project)
 					.set(input)
 					.where(eq(project.id, id))
-					.returning(),
+					.returning(projectColumns),
 			);
 			return c.json(row, 200);
 		},
@@ -321,7 +322,7 @@ export const projects = router()
 						.update(project)
 						.set({ archivedAt: sql`coalesce(${project.archivedAt}, now())` })
 						.where(eq(project.id, id))
-						.returning(),
+						.returning(projectColumns),
 				);
 			});
 			await converge(config.REDIS_URL, "project archived");
@@ -351,7 +352,7 @@ export const projects = router()
 						.update(project)
 						.set({ archivedAt: null })
 						.where(eq(project.id, id))
-						.returning(),
+						.returning(projectColumns),
 				);
 			});
 			await converge(config.REDIS_URL, "project unarchived");
