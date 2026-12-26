@@ -135,6 +135,7 @@ describe.skipIf(!hasDocker)("MCP", () => {
 			"member_delete",
 			"backup_policy_delete",
 			"database_drop",
+			"storage_object_delete",
 			"database_restore",
 			"backup_run_restore",
 			"deployment_rollback",

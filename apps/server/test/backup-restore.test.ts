@@ -192,6 +192,56 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		expect(await decrypt(w.deps.masterKey, await sealed())).toBe(fresh);
 	});
 
+	test("a policy that moves keeps its earlier backups where they are", async () => {
+		const p = await policy();
+		const run = await finished(p.id);
+		const pruned = await finished(p.id, { prunedAt: new Date() });
+		const [from] = await w.db
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.id, bucket));
+		const old = "s3d_old";
+		await w.db
+			.insert(s3Destination)
+			.values({ ...(from as typeof s3Destination.$inferInsert), id: old });
+		const move = (s3DestinationId: string) =>
+			w.ok("owner", "PATCH", `/backup-policies/${p.id}`, { s3DestinationId });
+		await w.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: old })
+			.where(eq(backupPolicy.id, p.id));
+		await move(bucket);
+		const [row] = await w.db
+			.select()
+			.from(backupRun)
+			.where(eq(backupRun.id, run));
+		expect(row?.s3DestinationId).toBe(old);
+		for (const path of ["s3-destinations", "backup-destinations"])
+			expect(await w.as("owner", "DELETE", `/${path}/${old}`)).toMatchObject({
+				status: 409,
+				text: expect.stringContaining("1 earlier backup is stored here"),
+			});
+		await w.db.delete(backupRun).where(eq(backupRun.id, run));
+		await w.ok("owner", "DELETE", `/backup-destinations/${old}`);
+		expect(await w.db.$count(backupRun, eq(backupRun.id, pruned))).toBe(1);
+	});
+
+	test("a policy is not deleted while its key is the only way to its backups", async () => {
+		const p = await policy({ encrypt: true });
+		const run = await finished(p.id, { objectKey: "orders/1.dump.age" });
+		const remove = () => w.as("owner", "DELETE", `/backup-policies/${p.id}`);
+		expect(await remove()).toMatchObject({
+			status: 409,
+			text: expect.stringContaining("turn the policy off instead"),
+		});
+		expect(await w.db.$count(backupPolicy, eq(backupPolicy.id, p.id))).toBe(1);
+		await w.db
+			.update(backupRun)
+			.set({ prunedAt: new Date() })
+			.where(eq(backupRun.id, run));
+		expect((await remove()).status).toBe(204);
+	});
+
 	test("of two people turning encryption on at once, one is told to reload", async () => {
 		const p = await policy();
 		const [lock, both] = [Promise.withResolvers<void>(), [] as unknown[]];

@@ -69,6 +69,11 @@ export const backupRun = pgTable(
 		status: runStatus("status").notNull().default("running"),
 		sizeBytes: bigint("size_bytes", { mode: "number" }),
 		objectKey: text("object_key"),
+		/** Where the object is; null = where the policy writes now. */
+		s3DestinationId: text("s3_destination_id").references(
+			() => s3Destination.id,
+			{ onDelete: "restrict" },
+		),
 		checksum: text("checksum"),
 		startedAt: tstz("started_at").notNull().defaultNow(),
 		finishedAt: tstz("finished_at"),

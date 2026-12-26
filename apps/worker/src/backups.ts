@@ -580,7 +580,10 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 		.update(backupRun)
 		.set({ sourceRunId: src.id })
 		.where(eq(backupRun.id, run.id));
-	const dest = await openDestination(ctx, policy.s3DestinationId);
+	const dest = await openDestination(
+		ctx,
+		src.s3DestinationId ?? policy.s3DestinationId,
+	);
 	const nodeId =
 		(await locateTask(ctx, svc.id))?.nodeId ?? (await volumeNode(ctx, svc));
 	const tick = progress(ctx, run.id, src.sizeBytes);
@@ -626,7 +629,10 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	const { policy } = l;
 	const src = await sourceRun(ctx, policy.id, job.sourceRunId);
-	const dest = await openDestination(ctx, policy.s3DestinationId);
+	const dest = await openDestination(
+		ctx,
+		src.s3DestinationId ?? policy.s3DestinationId,
+	);
 	const tick = progress(ctx, run.id, src.sizeBytes);
 	const targetId = job.targetServiceId ?? policy.serviceId;
 	const [target] = await ctx.db
@@ -776,6 +782,7 @@ export async function processBackupJob(
 			patch = {
 				status: "succeeded",
 				objectKey: key,
+				s3DestinationId: l.policy.s3DestinationId,
 				sizeBytes: size,
 				checksum,
 			};

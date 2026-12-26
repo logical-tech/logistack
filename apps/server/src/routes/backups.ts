@@ -299,7 +299,7 @@ async function lastRuns(c: Context<Env>, policyIds: string[]) {
 	return new Map(rows.map((r) => [r.policyId, r]));
 }
 
-/** Policies with at least one finished encrypted backup: for those the key is irreplaceable. */
+/** Policies with an encrypted backup still stored: for those the key is irreplaceable. */
 async function withEncryptedBackup(c: Context<Env>, policyIds: string[]) {
 	if (!policyIds.length) return new Set<string>();
 	const rows = await c.var.deps.db
@@ -311,6 +311,7 @@ async function withEncryptedBackup(c: Context<Env>, policyIds: string[]) {
 				eq(backupRun.kind, "backup"),
 				eq(backupRun.status, "succeeded"),
 				like(backupRun.objectKey, "%.age"),
+				isNull(backupRun.prunedAt),
 			),
 		);
 	return new Set(rows.map((r) => r.id));
@@ -474,7 +475,7 @@ export const backups = router()
 				security,
 				summary: "Change a backup policy",
 				description:
-					"`encrypt: true` on a plaintext policy creates an age key and returns it once in `encryptionKey`; later backups are encrypted, older ones stay plaintext. Until a backup has been encrypted, `encrypt: true` again issues a fresh key (use it when the first one was lost) and `encrypt: false` removes the key; after that both are refused because existing backups need the key. Answers 409 if another change to the key landed first.",
+					"`encrypt: true` on a plaintext policy creates an age key and returns it once in `encryptionKey`; later backups are encrypted, older ones stay plaintext. Until a backup has been encrypted, `encrypt: true` again issues a fresh key (use it when the first one was lost) and `encrypt: false` removes the key; after that both are refused because existing backups need the key. A new `s3DestinationId` takes later backups; earlier ones stay where they are, still restore, and retention no longer deletes them. Answers 409 if another change to the key landed first.",
 				middleware: [requirePermission("write", viaPolicy("policy"))],
 				request: { params: IdParam, ...body(PolicyPatch) },
 				responses: { 200: json(BackupPolicyWithKey, "Updated"), ...errors },
@@ -508,26 +509,41 @@ export const backups = router()
 					: undefined;
 			const dropKey = wantsKey === false && previous !== null;
 			const changesKey = key !== undefined || dropKey;
-			const [row] = await db
-				.update(backupPolicy)
-				.set({
-					...fields,
-					updatedAt: new Date(),
-					...(key ? { encryptionKeyEncrypted: key.sealed } : {}),
-					...(dropKey ? { encryptionKeyEncrypted: null } : {}),
-				})
-				.where(
-					and(
-						eq(backupPolicy.id, id),
-						// Compare-and-set on the sealed key, so concurrent key changes cannot both win.
-						changesKey
-							? previous === null
-								? isNull(backupPolicy.encryptionKeyEncrypted)
-								: eq(backupPolicy.encryptionKeyEncrypted, previous)
-							: undefined,
-					),
-				)
-				.returning();
+			const row = await db.transaction(async (tx) => {
+				const [updated] = await tx
+					.update(backupPolicy)
+					.set({
+						...fields,
+						updatedAt: new Date(),
+						...(key ? { encryptionKeyEncrypted: key.sealed } : {}),
+						...(dropKey ? { encryptionKeyEncrypted: null } : {}),
+					})
+					.where(
+						and(
+							eq(backupPolicy.id, id),
+							// Compare-and-set on the sealed key, so concurrent key changes cannot both win.
+							changesKey
+								? previous === null
+									? isNull(backupPolicy.encryptionKeyEncrypted)
+									: eq(backupPolicy.encryptionKeyEncrypted, previous)
+								: undefined,
+						),
+					)
+					.returning();
+				// Backups already made stay where they are, and restores look for them there.
+				if (updated && updated.s3DestinationId !== current.s3DestinationId)
+					await tx
+						.update(backupRun)
+						.set({ s3DestinationId: current.s3DestinationId })
+						.where(
+							and(
+								eq(backupRun.policyId, id),
+								eq(backupRun.kind, "backup"),
+								isNull(backupRun.s3DestinationId),
+							),
+						);
+				return updated;
+			});
 			if (!row)
 				throw new Failure(
 					"conflict",
@@ -553,7 +569,7 @@ export const backups = router()
 				security,
 				summary: "Stop backing up",
 				description:
-					"Removes the policy and its run history. Objects already in the bucket stay.",
+					"Removes the policy and its run history. Objects already in the bucket stay. Answers 409 while encrypted backups exist, since only the policy's key reads them: switch the policy off with `enabled: false` instead.",
 				middleware: [requirePermission("write", viaPolicy("policy"))],
 				request: { params: IdParam },
 				responses: { 204: { description: "Deleted" }, ...errors },
@@ -562,6 +578,11 @@ export const backups = router()
 		async (c) => {
 			const { id } = c.req.valid("param");
 			c.set("auditResourceId", id);
+			if ((await withEncryptedBackup(c, [id])).has(id))
+				throw new Failure(
+					"conflict",
+					"encrypted backups exist and need this policy's key; turn the policy off instead",
+				);
 			await c.var.deps.db.delete(backupPolicy).where(eq(backupPolicy.id, id));
 			await dropPolicySchedulers(runQueues(c.var.deps.config.REDIS_URL), id);
 			return c.body(null, 204);

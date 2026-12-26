@@ -835,6 +835,13 @@ export const mockBackups: BackupsApi = {
 			for (const svc of Object.values(store.services)) {
 				const p = svc.policies.find((x) => x.id === id);
 				if (!p) continue;
+				if (p.hasEncryptedBackup)
+					return Promise.reject(
+						new ApiError(
+							409,
+							"encrypted backups exist and need this policy's key; turn the policy off instead",
+						),
+					);
 				svc.policies = svc.policies.filter((x) => x.id !== id);
 				svc.runs = svc.runs.filter((r) => r.policyId !== id);
 				const dest = destinations.find((d) => d.id === p.s3DestinationId);

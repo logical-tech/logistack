@@ -115,6 +115,22 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				} as typeof backupPolicy.$inferInsert)
 				.returning(),
 		);
+	/** The same MinIO under another bucket or prefix. */
+	const anotherDestination = async (
+		where: Partial<typeof s3Destination.$inferInsert>,
+	) => {
+		const [minio] = await t.db
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.id, destinationId));
+		if (!minio) throw new Error("no destination");
+		return id(
+			await t.db
+				.insert(s3Destination)
+				.values({ ...minio, id: undefined, ...where })
+				.returning(),
+		);
+	};
 	const run = async (
 		policyId: string,
 		kind: "backup" | "restore" | "verify" = "backup",
@@ -253,6 +269,24 @@ describe.skipIf(!hasSwarm)("backups", () => {
 			error: "this backup is encrypted but its policy has no key",
 		});
 		expect(await sql(orders, "select count(*) from orders")).toBe("10");
+	}, 60_000);
+
+	test.concurrent("a backup restores and verifies after its policy moved to another destination", async () => {
+		const orders = await database();
+		const policy = await addPolicy(orders);
+		const done = await run(policy);
+		await t.db
+			.update(backupPolicy)
+			.set({ s3DestinationId: await anotherDestination({ prefix: "new" }) })
+			.where(eq(backupPolicy.id, policy));
+		await sql(orders, "delete from orders");
+		expect(await run(policy, "verify")).toMatchObject({
+			...{ status: "succeeded", error: null },
+		});
+		expect(
+			await run(policy, "restore", { sourceRunId: done.id }),
+		).toMatchObject({ status: "succeeded", error: null });
+		expect(await sql(orders, COUNT)).toBe("1000|1001000");
 	}, 60_000);
 
 	test.concurrent("a damaged dump leaves the live data as it was", async () => {
@@ -555,17 +589,7 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		);
 
 		// A backup that fails still hands the service back.
-		const [minio] = await t.db
-			.select()
-			.from(s3Destination)
-			.where(eq(s3Destination.id, destinationId));
-		if (!minio) throw new Error("no destination");
-		const nowhere = id(
-			await t.db
-				.insert(s3Destination)
-				.values({ ...minio, id: undefined, bucket: "missing" })
-				.returning(),
-		);
+		const nowhere = await anotherDestination({ bucket: "missing" });
 		await t.db
 			.update(backupPolicy)
 			.set({ s3DestinationId: nowhere })
