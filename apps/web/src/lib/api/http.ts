@@ -62,14 +62,8 @@ export const httpAdapter: ApiAdapter = {
 	},
 	overview: {
 		get: async () => {
-			const s = await ok(api.home.summary.$get());
-			return {
-				projectCount: s.projects,
-				servicesByStatus: s.services,
-				recentDeployments: s.recentDeployments,
-				failedBackups: [],
-				expiringCertificates: [],
-			};
+			const { projects, services, ...rest } = await ok(api.home.summary.$get());
+			return { projectCount: projects, servicesByStatus: services, ...rest };
 		},
 	},
 	folders: {
