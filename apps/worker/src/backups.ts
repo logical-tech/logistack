@@ -40,7 +40,16 @@ import {
 	selectForDeletion,
 } from "@logistack/providers";
 import { Decrypter, Encrypter, identityToRecipient } from "age-encryption";
-import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	sql,
+} from "drizzle-orm";
 import { upsertService } from "./apply.ts";
 import {
 	judgeSanity,
@@ -1030,10 +1039,10 @@ async function unlessStopped<T>(signal: AbortSignal, work: Promise<T>) {
 }
 
 /**
- * Restores whose job is gone: BullMQ runs one again after its worker died, but only once. The run
- * fails, and a service it holds stays off until someone restores again or starts it.
+ * Runs whose job is gone: BullMQ runs one again after its worker died, but only once. The run
+ * fails, and a service that a restore holds stays off until someone restores again or starts it.
  */
-export async function failLostRestores(ctx: Ctx) {
+export async function failLostRuns(ctx: Ctx) {
 	const rows = await ctx.db
 		.select({
 			run: backupRun,
@@ -1041,20 +1050,34 @@ export async function failLostRestores(ctx: Ctx) {
 			svc: { id: service.id, name: service.name, hold: service.restoreRunId },
 		})
 		.from(backupRun)
-		.innerJoin(service, eq(service.id, backupRun.targetServiceId))
+		.innerJoin(backupPolicy, eq(backupPolicy.id, backupRun.policyId))
+		.innerJoin(
+			service,
+			eq(
+				service.id,
+				sql`coalesce(${backupRun.targetServiceId}, ${backupPolicy.serviceId})`,
+			),
+		)
 		.innerJoin(environment, eq(environment.id, service.environmentId))
 		.innerJoin(project, eq(project.id, environment.projectId))
 		.where(
 			and(
-				eq(backupRun.kind, "restore"),
 				eq(backupRun.status, "running"),
 				lt(backupRun.startedAt, new Date(Date.now() - 60_000)),
 			),
 		);
+	if (!rows.length) return;
+	// By the run in its data: the job of a scheduled run has an id of its own.
+	const jobs = await ctx.queues.backup.getJobs([
+		"active",
+		"waiting",
+		"delayed",
+		"prioritized",
+	]);
+	const alive = new Set(jobs.map((j) => j?.data.runId));
 	for (const { run, orgId, svc } of rows) {
-		const job = await ctx.queues.backup.getJob(run.id);
-		if (job && !(await job.isFailed())) continue;
-		const error = `The restore stopped twice because the worker stopped.${svc.hold === run.id ? ` ${svc.name} stays off, because its volume may hold both the data from before and part of the restored data. Restore again, or start the service: both finish or undo this restore first.` : ""}`;
+		if (alive.has(run.id)) continue;
+		const error = `The ${run.kind} stopped twice because the worker stopped.${svc.hold === run.id ? ` ${svc.name} stays off, because its volume may hold both the data from before and part of the restored data. Restore again, or start the service: both finish or undo this restore first.` : ""}`;
 		await ctx.db
 			.update(backupRun)
 			.set({ status: "failed", error, finishedAt: new Date() })
@@ -1070,7 +1093,7 @@ export async function failLostRestores(ctx: Ctx) {
 				serviceId: svc.id,
 				serviceName: svc.name,
 				policyId: run.policyId,
-				kind: "restore",
+				kind: run.kind,
 				error,
 			},
 		);

@@ -20,7 +20,7 @@ import { sha256Hex, signV4 } from "@logistack/providers";
 import { generateIdentity } from "age-encryption";
 import { eq, sql as sqlRaw } from "drizzle-orm";
 import { readyScript, volumeRestoreScript } from "../src/backup-scripts.ts";
-import { processBackupJob } from "../src/backups.ts";
+import { failLostRuns, processBackupJob } from "../src/backups.ts";
 import { processService } from "../src/deploy.ts";
 import { serverDisk } from "../src/destinations.ts";
 import { openDestination } from "../src/open-destination.ts";
@@ -755,6 +755,35 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		await reconcilePass(t.ctx);
 		expect(await s.sh("cat /files/a; ls -A /files")).toBe("live\na");
 	}, 120_000);
+
+	test.concurrent("a backup whose job is gone fails; one that still has its job stays", async () => {
+		const policyId = await addPolicy(await t.addService(webApp()));
+		const rows = await t.db
+			.insert(backupRun)
+			.values(
+				[1, 2].map(() => ({
+					...{ policyId, kind: "backup" as const },
+					startedAt: new Date(Date.now() - 120_000),
+				})),
+			)
+			.returning();
+		const [lost, scheduled] = rows.map((r) => r.id);
+		// A scheduled job's id is not the run's.
+		const job = await t.ctx.queues.backup.add("backup", {
+			...{ policyId, kind: "backup" as const, runId: scheduled },
+		});
+		await failLostRuns(t.ctx);
+		const after = await t.db
+			.select()
+			.from(backupRun)
+			.where(eq(backupRun.policyId, policyId));
+		await job.remove();
+		expect(after.find((r) => r.id === lost)).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("The backup stopped twice"),
+		});
+		expect(after.find((r) => r.id === scheduled)?.status).toBe("running");
+	}, 30_000);
 
 	test.concurrent("a deployment waits for a restore of the service's data", async () => {
 		const s = await volumeService();

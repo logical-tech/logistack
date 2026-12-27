@@ -30,7 +30,7 @@ import {
 	sharedNetworkMoves,
 	upsertService,
 } from "./apply.ts";
-import { failLostRestores, pausedServices } from "./backups.ts";
+import { failLostRuns, pausedServices } from "./backups.ts";
 import { log, withLock } from "./bus.ts";
 import { type Ctx, scope } from "./ctx.ts";
 import { deployingServices } from "./deploy.ts";
@@ -356,8 +356,8 @@ export async function reconcilePass(ctx: Ctx): Promise<boolean> {
 		await repairNetworks(ctx, [...environmentIds]);
 		// A deploy job lost with Redis or a missed event: queue it again (same job id, so no duplicate).
 		for (const id of busy) await enqueueDeploy(ctx.queues, id);
-		await failLostRestores(ctx).catch((e: unknown) =>
-			log("error", "lost restore check failed", { error: String(e) }),
+		await failLostRuns(ctx).catch((e: unknown) =>
+			log("error", "lost backup run check failed", { error: String(e) }),
 		);
 	});
 }
