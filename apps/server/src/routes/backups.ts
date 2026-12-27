@@ -272,6 +272,27 @@ async function destinationName(c: Context<Env>, actor: Actor, id: string) {
 	return d.name;
 }
 
+/** Inserts a policy and its schedule; returns the row and, when encrypting, its key, readable only now. */
+export async function insertPolicy(
+	c: Context<Env>,
+	{
+		encrypt: wantsKey,
+		...values
+	}: Omit<typeof backupPolicy.$inferInsert, "encryptionKeyEncrypted"> & {
+		encrypt: boolean;
+	},
+) {
+	const key = wantsKey ? await newBackupKey(c) : undefined;
+	const row = one(
+		await c.var.deps.db
+			.insert(backupPolicy)
+			.values({ ...values, encryptionKeyEncrypted: key?.sealed ?? null })
+			.returning(),
+	);
+	await syncPolicySchedulers(runQueues(c.var.deps.config.REDIS_URL), row);
+	return { row, encryptionKey: key?.key ?? null };
+}
+
 /** A new age identity: the plaintext for the caller, once, and the sealed copy to store. */
 async function newBackupKey(c: Context<Env>) {
 	const key = await generateX25519Identity();
@@ -442,25 +463,13 @@ export const backups = router()
 			if (input.pauseService && input.target !== "volume")
 				input.pauseService = false;
 			await destinationName(c, actor, input.s3DestinationId);
-			const { encrypt: wantsKey, ...fields } = input;
-			const key = wantsKey ? await newBackupKey(c) : undefined;
-			const row = one(
-				await c.var.deps.db
-					.insert(backupPolicy)
-					.values({
-						...fields,
-						serviceId: svc.id,
-						encryptionKeyEncrypted: key?.sealed ?? null,
-					})
-					.returning(),
-			);
+			const { row, encryptionKey } = await insertPolicy(c, {
+				...input,
+				serviceId: svc.id,
+			});
 			c.set("auditResourceId", row.id);
-			await syncPolicySchedulers(runQueues(c.var.deps.config.REDIS_URL), row);
 			return c.json(
-				{
-					...(await loadPolicyView(c, row.id)),
-					encryptionKey: key?.key ?? null,
-				},
+				{ ...(await loadPolicyView(c, row.id)), encryptionKey },
 				201,
 			);
 		},

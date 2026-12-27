@@ -1,11 +1,18 @@
 import { LsdcProvisionInput } from "@logistack/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Boxes, CircleCheck, Gauge, Layers, Rocket } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { z } from "zod";
+import { BackupKeyReveal } from "@/components/backups/backup-key";
 import { CopyField } from "@/components/copy-button";
 import { EmptyState } from "@/components/empty-state";
 import { Field } from "@/components/field";
+import {
+	BackupDestinationChoice,
+	offsiteDestinations,
+	THIS_SERVER,
+} from "@/components/lsdc/backup";
 import {
 	CurrencySelect,
 	cores,
@@ -34,9 +41,11 @@ import {
 } from "@/components/wizard/parts";
 import { Wizard, type WizardStep } from "@/components/wizard/wizard";
 import { ApiError } from "@/lib/api";
+import { type BackupDestination, destinationsQuery } from "@/lib/api/backups";
 import { type LsdcProvision, lsdcApi, useLsdcMutation } from "@/lib/api/lsdc";
 import { useProjects } from "@/lib/api/projects";
 import type { ProjectSummary, ServiceId } from "@/lib/api/types";
+import { browserTimezone } from "@/lib/cron";
 import { stepParam } from "@/lib/search";
 
 export const Route = createFileRoute("/_app/lsdc_/new")({
@@ -57,6 +66,8 @@ type V = {
 	storageMb: string;
 	price: string;
 	currency: string;
+	/** A destination's id, or THIS_SERVER. */
+	backupTo: string;
 };
 
 const PRESETS = {
@@ -96,7 +107,10 @@ const shape = LsdcProvisionInput.shape;
 const defaultEnv = (p: ProjectSummary | undefined) =>
 	p?.environments.find((e) => e.kind === "production") ?? p?.environments[0];
 
-function buildSteps(projects: ProjectSummary[]): WizardStep<V>[] {
+function buildSteps(
+	projects: ProjectSummary[],
+	destinations: BackupDestination[],
+): WizardStep<V>[] {
 	const project = (v: V) => projects.find((p) => p.id === v.projectId);
 	const env = (v: V) =>
 		project(v)?.environments.find((e) => e.id === v.environmentId);
@@ -351,6 +365,20 @@ function buildSteps(projects: ProjectSummary[]): WizardStep<V>[] {
 			),
 		},
 		{
+			id: "backup",
+			title: "Nightly backup",
+			description:
+				"LogiStack copies the database and the files every night while the instance keeps running. Choose where the copies go.",
+			render: (w) => (
+				<div className="max-w-xl">
+					<BackupDestinationChoice
+						value={w.values.backupTo}
+						onChange={(id) => w.set("backupTo", id)}
+					/>
+				</div>
+			),
+		},
+		{
 			id: "review",
 			title: "Review",
 			description:
@@ -428,6 +456,18 @@ function buildSteps(projects: ProjectSummary[]): WizardStep<V>[] {
 									},
 								],
 							},
+							{
+								stepId: "backup",
+								title: "Nightly backup",
+								rows: [
+									{
+										label: "Copies go to",
+										value:
+											destinations.find((d) => d.id === v.backupTo)?.name ??
+											"Only this server",
+									},
+								],
+							},
 						]}
 					/>
 				);
@@ -440,6 +480,7 @@ function NewLsdcInstance() {
 	const { step } = Route.useSearch();
 	const navigate = useNavigate({ from: Route.fullPath });
 	const { data: projects } = useProjects();
+	const { data: destinations } = useQuery(destinationsQuery);
 	const [result, setResult] = useState<
 		(LsdcProvision & { adminEmail: string }) | null
 	>(null);
@@ -451,7 +492,10 @@ function NewLsdcInstance() {
 		() => [...(projects ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
 		[projects],
 	);
-	const steps = useMemo(() => buildSteps(sorted), [sorted]);
+	const steps = useMemo(
+		() => buildSteps(sorted, destinations ?? []),
+		[sorted, destinations],
+	);
 	const onStepChange = useCallback(
 		(id: string, { replace }: { replace: boolean }) =>
 			navigate({ search: (s) => ({ ...s, step: id }), replace }),
@@ -467,7 +511,7 @@ function NewLsdcInstance() {
 			/>
 			{result ? (
 				<Created result={result} />
-			) : !projects ? (
+			) : !projects || !destinations ? (
 				<Panel title="Loading" id="wizard-loading">
 					<SkeletonRows rows={3} />
 				</Panel>
@@ -497,6 +541,7 @@ function NewLsdcInstance() {
 						storageMb: "10240",
 						price: "",
 						currency: "EUR",
+						backupTo: offsiteDestinations(destinations)[0]?.id ?? THIS_SERVER,
 					}}
 					step={step}
 					onStepChange={onStepChange}
@@ -515,6 +560,11 @@ function NewLsdcInstance() {
 									limits,
 									priceCents: parsePrice(v.price) ?? null,
 									currency: v.currency,
+									backup: {
+										destinationId:
+											v.backupTo === THIS_SERVER ? null : v.backupTo,
+										timezone: browserTimezone(),
+									},
 								},
 							});
 							setResult({ ...r, adminEmail: v.adminEmail.trim() });
@@ -534,7 +584,7 @@ function NewLsdcInstance() {
 
 /** After creation: the admin password, shown this one time, and the way to the instance. */
 function Created({
-	result: { instance: i, adminPassword, adminEmail },
+	result: { instance: i, adminPassword, adminEmail, backupKey },
 }: {
 	result: LsdcProvision & { adminEmail: string };
 }) {
@@ -577,6 +627,19 @@ function Created({
 						the link.
 					</p>
 				</Instructions>
+			)}
+
+			{backupKey && i.backup && (
+				<div className="grid gap-3 rounded-xl bg-card p-5 shadow-card ring-1 ring-border">
+					<h3 className="text-sm font-medium">Nightly backup</h3>
+					<BackupKeyReveal
+						policy={{
+							id: i.backup.policyId,
+							s3DestinationId: i.backup.destinationId,
+						}}
+						encryptionKey={backupKey}
+					/>
+				</div>
 			)}
 
 			<div className="flex flex-wrap gap-2">

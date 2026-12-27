@@ -93,7 +93,7 @@ const needs = {
 		POST /storage/:id/keys, DELETE /storage/:id/keys/:keyId,
 		POST /storage/:id/backup-destination, POST /services/:id/game/endpoints,
 		POST /game-endpoints/:id/sync, DELETE /game-endpoints/:id, POST /environments/:id/lsdc,
-		PATCH /lsdc/instances/:id, POST /databases/:id/tables/:schema/:table/rows,
+		PATCH /lsdc/instances/:id, POST /lsdc/instances/:id/backup, POST /databases/:id/tables/:schema/:table/rows,
 		POST /databases/:id/collections/:database/:collection/documents, POST /databases/:id/query,
 		POST /databases/:id/databases, POST /databases/:id/keys, POST /databases/:id/command,
 		POST /monitors/test, POST /monitors, PATCH /monitors/:id, POST /monitors/:id/push-token,

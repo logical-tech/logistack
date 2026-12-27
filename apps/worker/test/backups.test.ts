@@ -13,12 +13,14 @@ import {
 	s3Destination,
 	schedule,
 	scheduleRun,
+	stack,
 } from "@logistack/db";
 import { sha256Hex, signV4 } from "@logistack/providers";
 import { generateIdentity } from "age-encryption";
 import { eq, sql as sqlRaw } from "drizzle-orm";
 import { readyScript } from "../src/backup-scripts.ts";
 import { processBackupJob } from "../src/backups.ts";
+import { serverDisk } from "../src/destinations.ts";
 import { openDestination } from "../src/open-destination.ts";
 import {
 	type RunQueues,
@@ -621,6 +623,93 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		expect(refused).toMatchObject({ status: "failed" });
 		expect(await replicas()).toBe(1);
 	}, 60_000);
+
+	test.concurrent("an LSDC instance is copied whole while it writes, onto the server's disk, and comes back", async () => {
+		const stackId = id(
+			await t.db
+				.insert(stack)
+				.values({
+					...{ environmentId: t.envId, name: "lsdc-acme" },
+					...{ source: "template" as const, templateId: "lsdc" },
+				})
+				.returning(),
+		);
+		// Every transaction moves one unit between two rows and rewrites a few hundred others.
+		const app = await t.addService(
+			webApp({
+				source: { type: "image", image: pinned("alpine:3.22") },
+				command: [
+					"sh",
+					"-c",
+					`apk add -q sqlite; cd /data; mkdir -p uploads; echo pdf > uploads/a.pdf
+[ -f app.db ] || sqlite3 app.db "pragma journal_mode = wal; create table bal (id integer primary key, n int); insert into bal values (1, 500), (2, 500); create table t (id integer primary key, v text); insert into t select value, hex(randomblob(400)) from generate_series(1, 20000); create table session (id text); insert into session values ('token'); create table verification (id text); create table sys_settings (key text primary key, value text)"
+chown 1000:1000 app.db; touch /ready
+while :; do echo "begin; update bal set n = n - 1 where id = 1; update t set v = hex(randomblob(400)) where id in (select abs(random() % 20000) from generate_series(1, 200)); update bal set n = n + 1 where id = 2; commit;"; done | sqlite3 -cmd '.timeout 5000' app.db`,
+				],
+			}),
+			{ stackId },
+		);
+		const volumeName = id(
+			await t.db
+				.insert(mount)
+				.values({
+					...{ serviceId: app, kind: "volume", target: "/data" },
+					volumeName: "lsdc-data",
+				})
+				.returning(),
+		);
+		expect((await t.deploy(app)).status).toBe("healthy");
+		const inside = async (command: string) =>
+			docker("exec", await containerOf(t, app), "sh", "-c", command);
+		await until("the first writes", async () =>
+			(await inside("ls /")).includes("ready"),
+		);
+		const container = await containerOf(t, app);
+
+		const disk = id(
+			await t.db
+				.insert(s3Destination)
+				.values({
+					...{ organizationId: t.orgId, name: "This server", kind: "local" },
+					...{ endpoint: "", region: "", bucket: "", accessKeyId: "" },
+					...{ secretEncrypted: "", config: serverDisk },
+				})
+				.returning(),
+		);
+		const policy = await addPolicy(app, {
+			...{ target: "volume", volumeName, s3DestinationId: disk },
+		});
+		const done = await run(policy);
+		expect(done).toMatchObject({ status: "succeeded", error: null });
+		expect(await containerOf(t, app)).toBe(container);
+
+		const beside = await run(policy, "restore", {
+			...{ sourceRunId: done.id, newVolume: true },
+		});
+		const volume = /volume (\S+)/.exec(beside.detail ?? "")?.[1] ?? "";
+		const query =
+			"pragma integrity_check; select sum(n) from bal; select count(*) from session; select value from sys_settings where key = '_copy'";
+		expect(
+			docker(
+				...["run", "--rm", "-v", `${volume}:/data`, pinned("alpine:3.22")],
+				...["sh", "-c"],
+				`apk add -q sqlite; cd /data; ls; cat uploads/a.pdf; stat -c %u:%g app.db; sqlite3 app.db "${query}"`,
+			).split("\n"),
+		).toEqual(
+			["app.db", "uploads", "pdf", "1000:1000"].concat(
+				"ok",
+				"1000",
+				"0",
+				"true",
+			),
+		);
+
+		await inside("rm /data/uploads/a.pdf");
+		expect(
+			await run(policy, "restore", { sourceRunId: done.id }),
+		).toMatchObject({ status: "succeeded", error: null });
+		expect(await inside("ls /data/uploads")).toBe("a.pdf");
+	}, 90_000);
 
 	test.concurrent("a schedule never overlaps itself unless told how, and its output is capped", async () => {
 		const add = (

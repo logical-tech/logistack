@@ -34,6 +34,11 @@ export const localSettings = z.object({
 		.refine((p) => p.replace(/\/+$/, "") !== "", "not the root folder"),
 });
 
+/** The `local` destination LogiStack makes for itself, a volume beside the control plane; the api never takes it as input. */
+export const serverDisk = { serverDisk: true } as const;
+export const isServerDisk = (d: { kind: string; config: object }) =>
+	d.kind === "local" && "serverDisk" in d.config;
+
 /** Keys the worker writes: `backups/<policy>/<stamp>-<run>.<ext>` and the probe. */
 const SAFE_KEY = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,500}$/;
 function checkKey(key: string) {
@@ -57,8 +62,12 @@ cd ${MOUNT}
 find "./$PREFIX" -type f ! -name '*.part' -exec stat -c '%s %Y %n' {} +
 `;
 const READ_SCRIPT = `exec cat -- "${MOUNT}/$KEY"\n`;
-const DELETE_SCRIPT = `rm -f -- "${MOUNT}/$KEY"\n`;
+const DELETE_SCRIPT = `rm -f -- "${MOUNT}/$KEY" "${MOUNT}/$KEY.part"\n`;
 const WRITE_SCRIPT = `set -e
+if [ -n "$KEEP_FREE" ]; then
+	set -- $(df -Pk ${MOUNT} | tail -n 1)
+	[ "$4" -gt $(($2 / 10)) ] || { echo "the server's disk is over 90% full" >&2; exit 1; }
+fi
 f="${MOUNT}/$KEY"
 mkdir -p "$(dirname "$f")"
 cat > "$f.part"
@@ -75,7 +84,7 @@ export type LocalEnv = {
 	nodes: NodeRunner;
 	/** Swarm node id. */
 	swarmNodeId: string;
-	/** Absolute host path, already present on the node. */
+	/** Absolute host path, already present on the node, or the name of a volume LogiStack owns. */
 	path: string;
 	image: string;
 	/** A fresh container name for a one-shot job (`ls-...`). */
@@ -86,7 +95,12 @@ export type LocalEnv = {
 	 * removes it. Only uploads need one; without it (the api's probe) uploads refuse.
 	 */
 	helper?: <T>(
-		o: { swarmNodeId: string; source: string; target: string },
+		o: {
+			swarmNodeId: string;
+			type: "bind" | "volume";
+			source: string;
+			target: string;
+		},
 		fn: (swarmServiceId: string) => Promise<T>,
 	) => Promise<T>;
 };
@@ -94,13 +108,14 @@ export type LocalEnv = {
 /** A folder on one node, reached through its agent; bytes never land on the control plane. */
 export function localDestination(o: LocalEnv): BackupDestination {
 	const source = o.path.replace(/\/+$/, "");
+	const type = source.startsWith("/") ? ("bind" as const) : ("volume" as const);
 	const job = (script: string, env: string[], window = false) =>
 		o.nodes.runJob(o.swarmNodeId, {
 			kind: "container",
 			image: o.image,
 			containerName: o.jobName(),
 			labels: o.labels,
-			mounts: [{ type: "bind", source, target: MOUNT }],
+			mounts: [{ type, source, target: MOUNT }],
 			script,
 			env,
 			timeoutSec: window ? JOB_TIMEOUT_S : 300,
@@ -145,14 +160,18 @@ export function localDestination(o: LocalEnv): BackupDestination {
 		async upload(key, body) {
 			if (!o.helper)
 				throw new ProviderError("local", "upload", "uploads run in the worker");
-			const at = { swarmNodeId: o.swarmNodeId, source, target: MOUNT };
+			const at = { swarmNodeId: o.swarmNodeId, type, source, target: MOUNT };
 			await o.helper(at, async (serviceId) => {
 				const exec = o.nodes.exec(
 					o.swarmNodeId,
 					{
 						target: { kind: "service", serviceId },
 						cmd: ["sh", "-c", WRITE_SCRIPT],
-						env: [`KEY=${checkKey(key)}`],
+						env: [
+							`KEY=${checkKey(key)}`,
+							// The control plane's own database lives on that disk.
+							...(type === "volume" ? ["KEEP_FREE=1"] : []),
+						],
 						stdin: true,
 					},
 					{

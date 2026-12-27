@@ -4,12 +4,14 @@ import { CopyField } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { type BackupPolicy, destinationsQuery } from "@/lib/api/backups";
 
+type PolicyRef = Pick<BackupPolicy, "id" | "s3DestinationId">;
+
 /**
  * The shell command that reads one backup without LogiStack: the AWS CLI and `age` for S3, and
  * for any other destination `age` over the file copied off it. Without a known object it names
  * the policy's folder and leaves the file name to fill in.
  */
-export function useDecryptCommand(policy: BackupPolicy, objectKey?: string) {
+export function useDecryptCommand(policy: PolicyRef, objectKey?: string) {
 	const { data: destinations } = useQuery(destinationsQuery);
 	const d = destinations?.find((x) => x.id === policy.s3DestinationId);
 	const key = objectKey ?? `backups/${policy.id}/<backup>.age`;
@@ -44,7 +46,7 @@ export function BackupKeyReveal({
 	policy,
 	encryptionKey,
 }: {
-	policy: BackupPolicy;
+	policy: PolicyRef;
 	encryptionKey: string;
 }) {
 	const command = useDecryptCommand(policy);

@@ -299,7 +299,7 @@ function EncryptionLine({ policy }: { policy: BackupPolicy }) {
 				</Collapsible>
 			) : (
 				<p className="text-xs text-muted-foreground sm:pl-11">
-					Stored unencrypted in the bucket.{" "}
+					Stored unencrypted.{" "}
 					<button
 						type="button"
 						className="font-medium text-foreground underline-offset-2 hover:underline"

@@ -4,6 +4,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { createColumnHelper } from "@tanstack/react-table";
 import {
 	Building2,
+	DatabaseBackup,
 	ExternalLink,
 	MoreHorizontal,
 	Pencil,
@@ -14,6 +15,7 @@ import { useState } from "react";
 import { TextMorph } from "torph/react";
 import { type BaseFeatures, DataTable } from "@/components/data-table";
 import { EmptyState } from "@/components/empty-state";
+import { BackupCell, BackupDialog, Notice } from "@/components/lsdc/backup";
 import {
 	cores,
 	EditInstanceDialog,
@@ -46,14 +48,17 @@ const serviceLink = (i: LsdcInstance) => ({
 	params: { projectId: i.projectId, serviceId: i.serviceId as ServiceId },
 });
 
-function columns(onEdit: (i: LsdcInstance) => void) {
+function columns(
+	onEdit: (i: LsdcInstance) => void,
+	onBackup: (i: LsdcInstance) => void,
+) {
 	return col.columns([
 		col.display({
 			id: "customer",
 			header: "Customer",
 			meta: { className: "w-[24%] max-md:w-[55%]" },
 			cell: ({ row: { original: i } }) => (
-				<div className="min-w-0">
+				<div className="min-w-0 py-2.5">
 					<Link
 						to="/projects/$projectId/services/$serviceId"
 						{...serviceLink(i)}
@@ -80,6 +85,7 @@ function columns(onEdit: (i: LsdcInstance) => void) {
 							No domain
 						</span>
 					)}
+					<BackupCell instance={i} onSetUp={() => onBackup(i)} />
 				</div>
 			),
 		}),
@@ -139,11 +145,17 @@ function columns(onEdit: (i: LsdcInstance) => void) {
 							<MoreHorizontal />
 						</Button>
 					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end">
+					<DropdownMenuContent align="end" className="min-w-52">
 						<DropdownMenuItem onSelect={() => onEdit(i)}>
 							<Pencil />
 							Edit plan
 						</DropdownMenuItem>
+						{!i.backup?.offsite && (
+							<DropdownMenuItem onSelect={() => onBackup(i)}>
+								<DatabaseBackup />
+								{i.backup ? "Copy off this server" : "Turn on nightly backup"}
+							</DropdownMenuItem>
+						)}
 						<DropdownMenuSeparator />
 						<DropdownMenuItem asChild>
 							<Link
@@ -205,10 +217,45 @@ function Stat({ label, value }: { label: string; value: string }) {
 	);
 }
 
+const names = (list: LsdcInstance[]) =>
+	new Intl.ListFormat("en").format(list.map((i) => i.customer ?? i.name));
+
+/** Managed instances LogiStack does not copy: LSDC leaves the copies to us there, so nobody makes any. */
+function BackupGaps({ list }: { list: LsdcInstance[] }) {
+	const without = list.filter((i) => i.managed && !i.backup);
+	const here = list.filter((i) => i.backup && !i.backup.offsite);
+	if (!without.length && !here.length) return null;
+	return (
+		<Notice>
+			{without.length > 0 && (
+				<p>
+					<span className="font-medium">No nightly backup:</span>{" "}
+					{names(without)}. Nothing copies their data. Turn it on in the list
+					below.
+				</p>
+			)}
+			{here.length > 0 && (
+				<p>
+					<span className="font-medium">Copies only on this server:</span>{" "}
+					{names(here)}. If the server is lost, so are they.{" "}
+					<Link
+						to="/integrations/s3"
+						className="font-medium underline underline-offset-2"
+					>
+						Add a destination
+					</Link>{" "}
+					elsewhere, then choose Copy off this server in the instance's menu.
+				</p>
+			)}
+		</Notice>
+	);
+}
+
 function LsdcPage() {
 	const s = section("/lsdc");
 	const { data, isPending } = useQuery(lsdcInstancesQuery);
 	const [editing, setEditing] = useState<LsdcInstance | null>(null);
+	const [backingUp, setBackingUp] = useState<LsdcInstance | null>(null);
 	const newButton = (
 		<Button asChild>
 			<Link to="/lsdc/new">
@@ -245,16 +292,21 @@ function LsdcPage() {
 						<Stat label="Monthly revenue" value={t.revenue} />
 						<Stat label="Limits sold" value={t.limits} />
 					</dl>
+					<BackupGaps list={data} />
 					<Panel title="Instances" id="lsdc-instances">
 						<DataTable
 							label="LSDC instances"
-							columns={columns(setEditing)}
+							columns={columns(setEditing, setBackingUp)}
 							data={data}
 							getRowId={(i) => i.id}
 						/>
 					</Panel>
 				</div>
 			)}
+			<BackupDialog
+				instance={backingUp}
+				onOpenChange={(o) => !o && setBackingUp(null)}
+			/>
 			<EditInstanceDialog
 				instance={editing}
 				onOpenChange={(o) => !o && setEditing(null)}

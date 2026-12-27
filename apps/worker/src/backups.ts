@@ -21,9 +21,11 @@ import {
 	backupRun,
 	deployment,
 	environment,
+	mount,
 	node,
 	project,
 	service,
+	stack,
 } from "@logistack/db";
 import {
 	LABEL_KIND,
@@ -41,6 +43,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 import { upsertService } from "./apply.ts";
 import {
 	judgeSanity,
+	lsdcBackupScript,
 	readyScript,
 	sanityScript,
 	VERIFY_DATA_DIR,
@@ -115,7 +118,18 @@ export function openDestination(
 						nodeId: o.swarmNodeId,
 						image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
 						command: ["sleep", String(JOB_TIMEOUT_S)],
-						mounts: [{ Type: "bind", Source: o.source, Target: o.target }],
+						mounts: [
+							o.type === "bind"
+								? { Type: "bind", Source: o.source, Target: o.target }
+								: {
+										Type: "volume",
+										Source: o.source,
+										Target: o.target,
+										VolumeOptions: {
+											Labels: labels(ctx, run.orgId, id, "backup-destination"),
+										},
+									},
+						],
 					},
 					fn,
 				)),
@@ -199,6 +213,23 @@ async function volumeDockerName(ctx: Ctx, volumeOwnerId: string) {
 		adopted?.name ??
 		`${ctx.cfg.LS_NAME_PREFIX}${dockerName("vol", volumeOwnerId)}`
 	);
+}
+
+/** Whether a policy's volume is the data of an LSDC instance, whose SQLite needs `lsdcBackupScript`. */
+async function isLsdcData(ctx: Ctx, svc: ServiceRow, volumeOwnerId: string) {
+	if (!svc.stackId) return false;
+	const [row] = await ctx.db
+		.select({ id: mount.id })
+		.from(mount)
+		.innerJoin(stack, eq(stack.id, svc.stackId))
+		.where(
+			and(
+				eq(mount.id, volumeOwnerId),
+				eq(mount.target, "/data"),
+				eq(stack.templateId, "lsdc"),
+			),
+		);
+	return row !== undefined;
 }
 
 function labels(ctx: Ctx, orgId: string, resource: string, kind: string) {
@@ -464,6 +495,7 @@ async function backup(ctx: Ctx, l: Loaded, run: Run) {
 			});
 		}
 		const nodeId = await volumeNode(ctx, svc);
+		const lsdc = await isLsdcData(ctx, svc, policy.volumeName ?? "");
 		return ctx.nodes.runJob(nodeId, {
 			kind: "container",
 			image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
@@ -474,10 +506,11 @@ async function backup(ctx: Ctx, l: Loaded, run: Run) {
 					type: "volume",
 					source: await volumeDockerName(ctx, policy.volumeName ?? ""),
 					target: "/data",
-					readOnly: true,
+					// Reading a database in WAL mode takes locks in its -shm file.
+					readOnly: !lsdc,
 				},
 			],
-			script: volumeBackupScript,
+			script: lsdc ? lsdcBackupScript : volumeBackupScript,
 			timeoutSec: JOB_TIMEOUT_S,
 			outputLimitBytes: Number.MAX_SAFE_INTEGER,
 			ackWindowBytes: ACK_WINDOW_BYTES,

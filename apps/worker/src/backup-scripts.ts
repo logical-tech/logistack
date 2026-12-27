@@ -111,6 +111,24 @@ const ensureZstd =
 /** Archives /data (mounted read-only) to stdout. */
 export const volumeBackupScript = `set -e -o pipefail\n${ensureZstd}\ntar -C /data -cf - . | zstd -q -T0 -3 -c\n`;
 
+/**
+ * LSDC's /data (mounted read-write) as the same archive, while it runs. A plain tar reads `app.db`
+ * and its WAL at different moments and can come out corrupt, so SQLite writes the copy. Like LSDC's
+ * own copies it carries no sessions and is marked `_copy`: started from it, LSDC does not repeat
+ * what its automations already sent. GNU tar's exit 1 is an upload changed or deleted meanwhile.
+ */
+export const lsdcBackupScript = `set -e -o pipefail
+{ command -v sqlite3 && command -v zstd && tar --version | grep GNU; } >/dev/null 2>&1 || apk add --no-cache -q sqlite tar zstd >/dev/null
+mkdir /tmp/copy
+db=/tmp/copy/app.db
+sqlite3 -readonly -bail -cmd '.timeout 60000' /data/app.db "vacuum into '$db'" </dev/null
+check=$(sqlite3 -bail "$db" "pragma secure_delete = on; delete from session; delete from verification; insert or replace into sys_settings (key, value) values ('_copy', 'true'); pragma quick_check;" </dev/null | tail -n 1)
+[ "$check" = ok ] || { echo "the copy of app.db is damaged: $check" >&2; exit 1; }
+chown "$(stat -c %u:%g /data/app.db)" "$db"
+chmod "$(stat -c %a /data/app.db)" "$db"
+{ tar --exclude=./app.db --exclude='./app.db-*' -C /data -cf - . -C /tmp/copy app.db || [ $? -eq 1 ]; } | zstd -q -T0 -3 -c
+`;
+
 /** Reads the archive on stdin to its end without writing anything; fails when it is damaged. */
 export const volumeCheckScript = `set -e -o pipefail\n${ensureZstd}\nzstd -q -dc | tar -tf - >/dev/null`;
 

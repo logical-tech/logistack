@@ -81,7 +81,7 @@ In **Test restores**, keep **Verify on a schedule** on and set when it runs. The
 
 ### Choose consistency (volumes)
 
-For a volume, **Consistency** offers **Stop &lt;service&gt; while archiving**. The service is scaled to zero for the copy, then back. Turn it on when the service writes to the volume all the time, such as SQLite or a file-based queue.
+For a volume, **Consistency** offers **Stop &lt;service&gt; while archiving**. The service is scaled to zero for the copy, then back. Turn it on when the service writes to the volume all the time, such as SQLite or a file-based queue. An LSDC instance doesn't need it: LogiStack takes a consistent copy of its database while it runs.
 
 </Step>
 <Step>
@@ -118,7 +118,7 @@ Each policy under **Policies** shows:
 
 - Its title, such as **Database dump (pg_dump)** or **Volume /var/lib/postgresql/data**, the schedule in words, the time zone and the destination.
 - **Next run**, **Retention**, **Verify** (databases) or **While archiving** (volumes), and **Last run**.
-- **Encrypted with age** with a **Decrypt without LogiStack** section, or **Stored unencrypted in the bucket** with an **Encrypt backups** link.
+- **Encrypted with age** with a **Decrypt without LogiStack** section, or **Stored unencrypted** with an **Encrypt backups** link.
 
 **Recent runs** lists backups, verifies and restores, newest first, with their **Status**, **Size**, how long they **Took** and the **SHA-256** checksum of the file. A running backup shows its phase and bytes so far. Finished backups that retention still keeps have a **Restore** button. See [Restore a backup](./restore.mdx).
 

@@ -1,5 +1,7 @@
 /* Managed LSDC instances: `/lsdc/instances` and provisioning; `mock/lsdc.ts` serves them for VITE_API_MOCK=1. */
 import type {
+	LsdcBackupInput,
+	LsdcBackupResult,
 	LsdcInstance,
 	LsdcInstanceUpdate,
 	LsdcProvisionInput,
@@ -29,6 +31,8 @@ export type LsdcApi = {
 	): Promise<LsdcProvision>;
 	/** New limits redeploy the instance. */
 	update(id: string, input: LsdcInstanceUpdate): Promise<LsdcInstance>;
+	/** Turns the nightly copy on. 409 when the instance already has one. */
+	backUp(id: string, input: LsdcBackupInput): Promise<LsdcBackupResult>;
 };
 
 const i = client.api.lsdc.instances;
@@ -39,6 +43,7 @@ const http: LsdcApi = {
 	provision: (id, json) =>
 		ok(client.api.environments[":id"].lsdc.$post({ param: { id }, json })),
 	update: (id, json) => ok(i[":id"].$patch({ param: { id }, json })),
+	backUp: (id, json) => ok(i[":id"].backup.$post({ param: { id }, json })),
 };
 
 export const lsdcApi: LsdcApi = isMock
@@ -66,7 +71,13 @@ export function useLsdcMutation<A, R>(fn: (args: A) => Promise<R>) {
 	return useMutation({
 		mutationFn: fn,
 		onSuccess: () => {
-			for (const queryKey of [["projects"], ["services"], [...KEY, "usage"]])
+			for (const queryKey of [
+				["projects"],
+				["services"],
+				["backups"],
+				["backup-destinations"],
+				[...KEY, "usage"],
+			])
 				void qc.invalidateQueries({ queryKey });
 			// Only the list is awaited: usage asks each instance and can take seconds.
 			return qc.invalidateQueries({ queryKey: lsdcInstancesQuery.queryKey });
