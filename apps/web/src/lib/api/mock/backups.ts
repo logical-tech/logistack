@@ -65,6 +65,7 @@ const s3 = (
 	location: `s3://${c.bucket}/${c.prefix}`,
 	settings: { forcePathStyle: false, ...c },
 	nodeId: null,
+	offsite: true,
 	usedBy,
 	createdAt: at(age),
 });
@@ -108,6 +109,7 @@ const destinations: BackupDestination[] = [
 			path: "/volume1/logistack",
 		},
 		nodeId: null,
+		offsite: true,
 		usedBy: 0,
 		createdAt: at(30 * DAY),
 	},
@@ -131,6 +133,7 @@ const destinations: BackupDestination[] = [
 		location: "node-2:/mnt/backups",
 		settings: { path: "/mnt/backups" },
 		nodeId: "nod_2",
+		offsite: false,
 		usedBy: 0,
 		createdAt: at(12 * DAY),
 	},
@@ -734,6 +737,7 @@ export const mockBackups: BackupsApi = {
 				location: locationOf(input),
 				settings: input.settings as BackupDestination["settings"],
 				nodeId: input.kind === "local" ? input.nodeId : null,
+				offsite: input.kind !== "local",
 				usedBy: 0,
 				createdAt: new Date().toISOString(),
 			});

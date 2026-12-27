@@ -1,6 +1,9 @@
 import { createRoute, z } from "@hono/zod-openapi";
 import {
 	type ApplicationSpec,
+	type LsdcBackup,
+	LsdcBackupInput,
+	LsdcBackupResult,
 	LsdcInstance,
 	LsdcInstanceUpdate,
 	type LsdcLimits,
@@ -16,22 +19,29 @@ import {
 	type Resource,
 } from "@logistack/core";
 import {
+	backupPolicy,
+	backupRun,
 	domain,
 	environment,
 	envVar,
 	lsdcInstance,
+	mount,
+	organization,
 	project,
+	s3Destination,
 	service,
 	stack,
 } from "@logistack/db";
 import { readTemplate } from "@logistack/templates";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { isServerDisk, serverDisk } from "@logistack/worker/destinations";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { requireActor } from "../actor.ts";
 import { mutation } from "../audit.ts";
 import type { Env } from "../env.ts";
-import { Failure, notFound } from "../errors.ts";
+import { Failure, notFound, one } from "../errors.ts";
 import { body, errors, IdParam, json, router, security } from "../openapi.ts";
+import { restoreHolds } from "../restore-hold.ts";
 import {
 	actorCan,
 	byParam,
@@ -41,6 +51,8 @@ import {
 	requirePermission,
 } from "../scope.ts";
 import { guardedFetch, hostPolicy } from "../ssrf.ts";
+import { isOffsite } from "./backup-destinations.ts";
+import { insertPolicy } from "./backups.ts";
 import { actorTrigger, queueDeployment } from "./service-ops.ts";
 import { createStack } from "./stacks.ts";
 import { checkInputs, provenance, templateValues } from "./templates.ts";
@@ -79,6 +91,145 @@ const positive = (raw: string | undefined) => {
 	const n = Number(raw);
 	return raw && Number.isFinite(n) && n > 0 ? n : null;
 };
+
+type Destination = typeof s3Destination.$inferSelect;
+
+/** The nightly copy of each service's /data volume, by service id; of several, one that runs and leaves the server. */
+async function backupsOf(c: Context<Env>, serviceIds: string[]) {
+	const { db } = c.var.deps;
+	const policies = await db
+		.select({ policy: backupPolicy, destination: s3Destination })
+		.from(backupPolicy)
+		.innerJoin(mount, eq(mount.id, backupPolicy.volumeName))
+		.innerJoin(
+			s3Destination,
+			eq(s3Destination.id, backupPolicy.s3DestinationId),
+		)
+		.where(
+			and(
+				inArray(backupPolicy.serviceId, serviceIds),
+				eq(backupPolicy.target, "volume"),
+				eq(mount.target, "/data"),
+			),
+		)
+		.orderBy(asc(backupPolicy.createdAt));
+	const ids = policies.map((p) => p.policy.id);
+	const newest = (good: boolean) =>
+		ids.length
+			? db
+					.selectDistinctOn([backupRun.policyId])
+					.from(backupRun)
+					.where(
+						and(
+							inArray(backupRun.policyId, ids),
+							eq(backupRun.kind, "backup"),
+							...(good
+								? [
+										eq(backupRun.status, "succeeded"),
+										isNull(backupRun.prunedAt),
+									]
+								: []),
+						),
+					)
+					.orderBy(backupRun.policyId, desc(backupRun.startedAt))
+			: [];
+	const [last, good] = await Promise.all([newest(false), newest(true)]);
+	const out = new Map<string, LsdcBackup>();
+	const rank = (b: LsdcBackup) => (b.enabled ? 2 : 0) + (b.offsite ? 1 : 0);
+	for (const { policy: p, destination } of policies) {
+		const view: LsdcBackup = {
+			policyId: p.id,
+			enabled: p.enabled,
+			destinationId: destination.id,
+			destinationName: destination.name,
+			offsite: isOffsite(destination),
+			thisServer: isServerDisk(destination),
+			lastStatus: last.find((r) => r.policyId === p.id)?.status ?? null,
+			lastGoodAt:
+				good.find((r) => r.policyId === p.id)?.startedAt.toISOString() ?? null,
+		};
+		const best = out.get(p.serviceId);
+		if (!best || rank(view) > rank(best)) out.set(p.serviceId, view);
+	}
+	return out;
+}
+
+/** Where nightly copies go; see `LsdcBackupInput`. */
+async function backupDestination(
+	c: Context<Env>,
+	id: string | null | undefined,
+): Promise<Destination> {
+	const { organizationId } = requireActor(c);
+	return c.var.deps.db.transaction(async (tx) => {
+		// Two instances created at once must not make two server disks.
+		await tx
+			.select({ id: organization.id })
+			.from(organization)
+			.where(eq(organization.id, organizationId))
+			.for("no key update");
+		const all = await tx
+			.select()
+			.from(s3Destination)
+			.where(eq(s3Destination.organizationId, organizationId))
+			.orderBy(asc(s3Destination.createdAt));
+		const found = id
+			? all.find((d) => d.id === id)
+			: ((id === undefined ? all.find(isOffsite) : undefined) ??
+				all.find(isServerDisk));
+		if (found) return found;
+		if (id) throw new Failure("bad_request", "unknown backup destination");
+		return one(
+			await tx
+				.insert(s3Destination)
+				.values({
+					organizationId,
+					name: "This server",
+					kind: "local",
+					config: serverDisk,
+					endpoint: "",
+					region: "",
+					bucket: "",
+					accessKeyId: "",
+					secretEncrypted: "",
+				})
+				.returning(),
+		);
+	});
+}
+
+/** A copy of the instance's data every night; returns its key when it leaves the server. */
+async function backUpNightly(
+	c: Context<Env>,
+	serviceId: string,
+	destination: Destination,
+	timezone: string,
+) {
+	const [data] = await c.var.deps.db
+		.select({ id: mount.id })
+		.from(mount)
+		.where(
+			and(
+				eq(mount.serviceId, serviceId),
+				eq(mount.kind, "volume"),
+				eq(mount.target, "/data"),
+			),
+		);
+	if (!data) throw new Failure("conflict", "the instance has no /data volume");
+	const offsite = isOffsite(destination);
+	const random = (n: number) => Math.floor(Math.random() * n);
+	const { encryptionKey } = await insertPolicy(c, {
+		serviceId,
+		target: "volume",
+		volumeName: data.id,
+		s3DestinationId: destination.id,
+		// Between 02:00 and 04:59, so many instances do not all start together.
+		cron: `${random(60)} ${2 + random(3)} * * *`,
+		timezone,
+		retention: { count: offsite ? 14 : 3 },
+		encrypt: offsite,
+	});
+	return encryptionKey;
+}
 
 /** Every LSDC stack in the organization the actor may read, oldest first; `ids` narrows it. */
 async function listInstances(
@@ -121,7 +272,9 @@ async function listInstances(
 			readable.push(r);
 	if (!readable.length) return [];
 	const serviceIds = readable.map((r) => r.service.id);
-	const [hosts, vars] = await Promise.all([
+	const [backups, holds, hosts, vars] = await Promise.all([
+		backupsOf(c, serviceIds),
+		restoreHolds(db, serviceIds),
 		db
 			.select({ serviceId: domain.serviceId, hostname: domain.hostname })
 			.from(domain)
@@ -167,6 +320,8 @@ async function listInstances(
 				storageMb: positive(env.LSDC_STORAGE_LIMIT),
 			},
 			managed: env.LSDC_ENV_TYPE === "managed",
+			backup: backups.get(r.service.id) ?? null,
+			restore: holds.get(r.service.id) ?? null,
 			createdAt: r.stack.createdAt.toISOString(),
 		});
 	}
@@ -281,7 +436,7 @@ export const lsdc = router()
 				security,
 				summary: "Provision an LSDC instance",
 				description:
-					"Deploys the lsdc template as a managed instance for one customer: CPU and RAM limits on the container, the same limits and the storage quota in LSDC_* env, a generated management key, the first admin when adminEmail is set. The stack and service are named after the customer (`lsdc-<customer>`); a name already taken in the environment is a 409.",
+					"Deploys the lsdc template as a managed instance for one customer: CPU and RAM limits on the container, the same limits and the storage quota in LSDC_* env, a generated management key, the first admin when adminEmail is set. The stack and service are named after the customer (`lsdc-<customer>`); a name already taken in the environment is a 409. LogiStack copies its data every night to `backup.destinationId`; copies that leave the server are encrypted, and `backupKey` is their key, returned only here.",
 				middleware: [requirePermission("write", byParam("environment"))],
 				request: { params: IdParam, ...body(LsdcProvisionInput) },
 				responses: {
@@ -309,6 +464,10 @@ export const lsdc = router()
 				blueprintUrl: input.blueprintUrl,
 			};
 			checkInputs(t, given);
+			const destination = await backupDestination(
+				c,
+				input.backup.destinationId,
+			);
 			const ids = new Map([[t.services[0]?.name ?? TEMPLATE_ID, newId("svc")]]);
 			const { values, generated } = await templateValues(c, t, given, ids);
 			const plans = planTemplate(t, values).map((p) => ({
@@ -349,8 +508,16 @@ export const lsdc = router()
 				priceCents: input.priceCents,
 				currency: input.currency,
 			});
+			const instance = await oneInstance(c, created.stackId);
+			const backupKey = await backUpNightly(
+				c,
+				instance.serviceId,
+				destination,
+				input.backup.timezone,
+			);
 			return c.json(
 				{
+					backupKey,
 					instance: await oneInstance(c, created.stackId),
 					adminPassword: input.adminEmail
 						? (values.adminPassword ?? null)
@@ -358,6 +525,38 @@ export const lsdc = router()
 				},
 				201,
 			);
+		},
+	)
+	.openapi(
+		mutation(
+			"lsdc.backup",
+			createRoute({
+				method: "post",
+				path: "/lsdc/instances/{id}/backup",
+				tags,
+				security,
+				summary: "Copy an LSDC instance's data every night",
+				description:
+					"Adds the backup policy new instances get: a consistent copy of the running instance, kept 14 times on a destination outside this server or 3 times on its own disk. `backupKey` opens the encrypted copies and is returned only here. 409 when the instance already has a policy; change that one with PATCH /backup-policies/{id}.",
+				middleware: [requirePermission("write", byParam("stack"))],
+				request: { params: IdParam, ...body(LsdcBackupInput) },
+				responses: { 201: json(LsdcBackupResult, "On"), ...errors },
+			}),
+		),
+		async (c) => {
+			const { id } = c.req.valid("param");
+			const input = c.req.valid("json");
+			c.set("auditDiff", input);
+			const inst = await oneInstance(c, id);
+			if (inst.backup)
+				throw new Failure("conflict", "the instance already has a backup");
+			const backupKey = await backUpNightly(
+				c,
+				inst.serviceId,
+				await backupDestination(c, input.destinationId),
+				input.timezone,
+			);
+			return c.json({ instance: await oneInstance(c, id), backupKey }, 201);
 		},
 	)
 	.openapi(

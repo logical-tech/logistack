@@ -1,4 +1,5 @@
 import {
+	type LsdcBackupInput,
 	type LsdcInstance,
 	LsdcInstanceUpdate,
 	LsdcProvisionInput,
@@ -6,6 +7,7 @@ import {
 } from "@logistack/contracts";
 import { ApiError } from "../adapter";
 import type { LsdcApi } from "../lsdc";
+import { mockBackups } from "./backups";
 
 /*
  * Three customers on managed back offices: two healthy, one whose domain stopped answering.
@@ -44,6 +46,17 @@ let instances: LsdcInstance[] = [
 		currency: "EUR",
 		limits: { cpu: 2, ramMb: 2048, storageMb: 51_200 },
 		managed: true,
+		backup: {
+			policyId: "bkp_lsdc_ferretti",
+			enabled: true,
+			destinationId: "s3d_r2",
+			destinationName: "Backups · R2",
+			offsite: true,
+			thisServer: false,
+			lastStatus: "succeeded",
+			lastGoodAt: ago(0.3),
+		},
+		restore: null,
 		createdAt: ago(212),
 	},
 	{
@@ -61,6 +74,17 @@ let instances: LsdcInstance[] = [
 		currency: "EUR",
 		limits: { cpu: 0.5, ramMb: 512, storageMb: 2048 },
 		managed: true,
+		backup: {
+			policyId: "bkp_lsdc_rossi",
+			enabled: true,
+			destinationId: "s3d_server",
+			destinationName: "This server",
+			offsite: false,
+			thisServer: true,
+			lastStatus: "succeeded",
+			lastGoodAt: ago(0.35),
+		},
+		restore: null,
 		createdAt: ago(61),
 	},
 	{
@@ -78,6 +102,8 @@ let instances: LsdcInstance[] = [
 		currency: "CHF",
 		limits: { cpu: 1, ramMb: 1024, storageMb: 10_240 },
 		managed: true,
+		backup: null,
+		restore: null,
 		createdAt: ago(18),
 	},
 ];
@@ -102,7 +128,29 @@ const find = (id: string) => {
 	return inst;
 };
 
+async function turnOn(inst: LsdcInstance, { destinationId }: LsdcBackupInput) {
+	const all = await mockBackups.destinations.list();
+	const d = destinationId ? all.find((x) => x.id === destinationId) : undefined;
+	inst.backup = {
+		policyId: `bkp_${inst.id.slice(4)}`,
+		enabled: true,
+		destinationId: d?.id ?? "s3d_server",
+		destinationName: d?.name ?? "This server",
+		offsite: d !== undefined,
+		thisServer: d === undefined,
+		lastStatus: null,
+		lastGoodAt: null,
+	};
+	return {
+		instance: inst,
+		backupKey: d
+			? "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQY"
+			: null,
+	};
+}
+
 export const mockLsdc: LsdcApi = {
+	backUp: async (id, input) => delay(await turnOn(find(id), input), 700),
 	list: () => delay(instances),
 	usage: async (id) => {
 		find(id);
@@ -147,12 +195,16 @@ export const mockLsdc: LsdcApi = {
 			currency: input.currency,
 			limits: input.limits,
 			managed: true,
+			backup: null,
+			restore: null,
 			createdAt: new Date().toISOString(),
 		};
 		instances = [...instances, instance];
+		const { backupKey } = await turnOn(instance, input.backup);
 		return delay(
 			{
 				instance,
+				backupKey,
 				adminPassword: input.adminEmail ? "tR7m-Qx2k-Lp9v-Wb4n" : null,
 			},
 			900,

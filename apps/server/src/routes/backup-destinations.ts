@@ -12,6 +12,7 @@ import {
 } from "@logistack/providers";
 import {
 	destinationKinds,
+	isServerDisk,
 	localDestination,
 	localSettings,
 	rcloneConfig,
@@ -56,6 +57,8 @@ export const BackupDestinationView = z
 		settings: z.record(z.string(), z.unknown()),
 		/** `local`: the node that holds the folder. */
 		nodeId: z.string().nullable(),
+		/** Outside the machines LogiStack runs: a copy here survives the loss of the server. */
+		offsite: z.boolean(),
 		/** Backup policies writing here; a destination in use cannot be deleted. */
 		usedBy: z.int(),
 		createdAt: z.string(),
@@ -103,7 +106,11 @@ const Check = z
 
 type Row = typeof s3Destination.$inferSelect;
 
+/** Not a node's folder, not a bucket of a storage service LogiStack itself runs. */
+export const isOffsite = (d: Row) => d.kind !== "local" && !d.storageServiceId;
+
 function location(d: Row, hostname?: string): string {
+	if (isServerDisk(d)) return "The disk of the server LogiStack runs on";
 	const c = d.config as Record<string, string | number | undefined>;
 	const path = (p: unknown) => String(p ?? "").replace(/^\/*/, "/");
 	switch (d.kind) {
@@ -233,6 +240,7 @@ export const backupDestinations = router()
 								}
 							: d.config,
 					nodeId: d.nodeId,
+					offsite: isOffsite(d),
 					usedBy,
 					createdAt: d.createdAt.toISOString(),
 				})),

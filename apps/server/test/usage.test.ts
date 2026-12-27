@@ -32,6 +32,8 @@ describe.skipIf(!hasDocker)("usage", () => {
 	const ids = {} as Record<"shop" | "blog" | "prod" | "web" | "api", string>;
 	const asOwner = () => ({ headers: { cookie: ownerCookie } });
 	const asGuest = () => ({ headers: { cookie: guestCookie } });
+	/** One clock for the rows and what the tests expect: a minute may pass between them. */
+	const start = Date.now();
 	const minute = (t: number) => Math.floor(t / 60_000) * 60_000;
 
 	/** One 1-minute rollup row per container per minute, ending at the last whole minute. */
@@ -42,7 +44,7 @@ describe.skipIf(!hasDocker)("usage", () => {
 		row: { cpu: number; mem: number; rx: number },
 		endAgoMin = 0,
 	) {
-		const end = minute(Date.now()) - endAgoMin * 60_000;
+		const end = minute(start) - endAgoMin * 60_000;
 		for (const c of containers)
 			for (let i = 1; i <= minutes; i++)
 				await h.deps.db
@@ -215,7 +217,7 @@ describe.skipIf(!hasDocker)("usage", () => {
 
 	test("hours the hourly rollup finished are read from it, not from minute rows", async () => {
 		const sql = h.deps.db.$client;
-		const cut = new Date(minute(Date.now()) - 30 * 60_000);
+		const cut = new Date(minute(start) - 30 * 60_000);
 		await sql`insert into metric_rollup_state (name, through) values ('1h', ${cut.toISOString()}::timestamptz)`;
 		await sql`insert into metric_container_1h values ('swarm-u', 'a1',
 			date_bin('1 hour', now() - interval '5 hours', timestamptz 'epoch'), ${ids.api}, 'a1',

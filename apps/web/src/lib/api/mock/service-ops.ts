@@ -299,6 +299,7 @@ export function serviceOpsMock(
 				},
 				current: deps.find((d) => d.status === "healthy") ?? null,
 				latest: deps[0] ?? null,
+				restore: null,
 			};
 			return delay(overview);
 		},

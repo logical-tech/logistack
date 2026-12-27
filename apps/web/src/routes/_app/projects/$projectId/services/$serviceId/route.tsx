@@ -6,6 +6,7 @@ import {
 	useNavigate,
 	useRouterState,
 } from "@tanstack/react-router";
+import { RestoreHoldNotice } from "@/components/backups/restore-hold";
 import { Page } from "@/components/page-header";
 import { ServiceHeader } from "@/components/service/service-header";
 import { SlidingTabs } from "@/components/sliding-tabs";
@@ -98,6 +99,15 @@ function ServiceLayout() {
 	return (
 		<Page className="max-w-6xl">
 			<ServiceHeader service={service} projectId={projectId} />
+			{service.restore && (
+				<div className="pb-5">
+					<RestoreHoldNotice
+						serviceId={serviceId}
+						name={service.name}
+						hold={service.restore}
+					/>
+				</div>
+			)}
 			<div className="mb-6 border-b">
 				<SlidingTabs
 					label="Service sections"

@@ -1,0 +1,1 @@
+ALTER TABLE "service" ADD COLUMN "restore_run_id" text;

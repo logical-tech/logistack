@@ -318,6 +318,52 @@ describe.skipIf(!hasDocker)("backups, restores and schedules", () => {
 		});
 	});
 
+	test("a service an interrupted restore keeps off is started by finishing that restore first", async () => {
+		const p = await policy();
+		const source = await finished(p.id);
+		const run = await finished(p.id, {
+			kind: "restore",
+			status: "running",
+			sourceRunId: source,
+			targetServiceId: orders,
+		});
+		const hold = (restoreRunId: string | null) =>
+			w.db.update(service).set({ restoreRunId }).where(eq(service.id, orders));
+		const seen = async () =>
+			(await w.ok("owner", "GET", `/services/${orders}/overview`)).restore;
+		const start = () => w.as("owner", "POST", `/services/${orders}/start`);
+		expect(await seen()).toBeNull();
+		await hold(run);
+		expect((await start()).status).toBe(409);
+		expect(await job(run)).toBeUndefined();
+
+		await w.db
+			.update(backupRun)
+			.set({ status: "failed", error: "cut off" })
+			.where(eq(backupRun.id, run));
+		// The chosen backup is gone: only starting is left.
+		await w.db
+			.update(backupRun)
+			.set({ prunedAt: new Date() })
+			.where(eq(backupRun.id, source));
+		expect(await seen()).toEqual({
+			...{ runId: run, running: false },
+			...{ error: "cut off", sourceRunId: null },
+		});
+		const gone = await w.as("owner", "DELETE", `/backup-policies/${p.id}`);
+		expect(gone.status).toBe(409);
+		expect((await start()).status).toBe(200);
+		expect(await job(run)).toEqual({
+			policyId: p.id,
+			kind: "restore",
+			runId: run,
+			targetServiceId: orders,
+			settleOnly: true,
+		});
+		expect((await start()).status).toBe(409);
+		await hold(null);
+	});
+
 	test("overwriting live data needs an admin, the service's name and a backup that exists", async () => {
 		const p = await policy();
 		const source = await finished(p.id);

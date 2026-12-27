@@ -164,6 +164,8 @@ export const JobSpec = z.discriminatedUnion("kind", [
 		limits: z
 			.object({ memoryBytes: Bytes, nanoCpus: z.number().int().positive() })
 			.optional(),
+		/** The only Linux capabilities the container keeps; agents before this field leave Docker's. */
+		capabilities: z.array(z.string()).optional(),
 		/**
 		 * Privileged, in the host's PID namespace, so `nsenter -t 1` reaches the host as root.
 		 * For OS patching only; agents without the `host-jobs` capability ignore it.

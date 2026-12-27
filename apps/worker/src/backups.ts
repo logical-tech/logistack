@@ -21,9 +21,11 @@ import {
 	backupRun,
 	deployment,
 	environment,
+	mount,
 	node,
 	project,
 	service,
+	stack,
 } from "@logistack/db";
 import {
 	LABEL_KIND,
@@ -31,16 +33,30 @@ import {
 	LABEL_ORG,
 	LABEL_RESOURCE,
 	type Mount,
+	type ServiceSpec,
 } from "@logistack/docker";
 import {
 	type BackupDestination,
 	selectForDeletion,
 } from "@logistack/providers";
 import { Decrypter, Encrypter, identityToRecipient } from "age-encryption";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	sql,
+} from "drizzle-orm";
 import { upsertService } from "./apply.ts";
 import {
 	judgeSanity,
+	LSDC_CAPABILITIES,
+	lsdcBackupScript,
+	NOTE,
+	RESTORE_DIR,
 	readyScript,
 	sanityScript,
 	VERIFY_DATA_DIR,
@@ -50,12 +66,14 @@ import {
 	volumeBackupScript,
 	volumeCheckScript,
 	volumeRestoreScript,
+	volumeSettleScript,
 } from "./backup-scripts.ts";
-import { log } from "./bus.ts";
+import { holdLock, log } from "./bus.ts";
 import type { Ctx } from "./ctx.ts";
 import { svcName } from "./load.ts";
 import { feed, STDIN_WINDOW_BYTES, tail } from "./node-runner.ts";
 import { openDestination as open } from "./open-destination.ts";
+import { enqueueDeploy, enqueueReconcile } from "./queues.ts";
 
 // Backups, verify restores and restores. Every byte goes node -> agent -> bridge -> this
 // process -> the destination (or back), hashed on the way; nothing touches the control plane's disk.
@@ -65,7 +83,11 @@ const JOB_TIMEOUT_S = 6 * 3600;
 const ACK_WINDOW_BYTES = 8 * 1024 * 1024;
 /** Objects written encrypted end in `.age`; restore decides by the key, not the policy's current setting. */
 const AGE_SUFFIX = ".age";
+/** `<run id>:<replicas to go back to>`. */
 const PAUSE_KEY = (serviceId: string) => `ls:backup:paused:${serviceId}`;
+/** Held by a deployment, and by a backup or restore that pauses the service. Taken after the volume's lock. */
+export const serviceLock = (serviceId: string) =>
+	`ls:lock:service:${serviceId}`;
 
 type Policy = typeof backupPolicy.$inferSelect;
 type Run = typeof backupRun.$inferSelect;
@@ -115,7 +137,18 @@ export function openDestination(
 						nodeId: o.swarmNodeId,
 						image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
 						command: ["sleep", String(JOB_TIMEOUT_S)],
-						mounts: [{ Type: "bind", Source: o.source, Target: o.target }],
+						mounts: [
+							o.type === "bind"
+								? { Type: "bind", Source: o.source, Target: o.target }
+								: {
+										Type: "volume",
+										Source: o.source,
+										Target: o.target,
+										VolumeOptions: {
+											Labels: labels(ctx, run.orgId, id, "backup-destination"),
+										},
+									},
+						],
 					},
 					fn,
 				)),
@@ -201,6 +234,23 @@ async function volumeDockerName(ctx: Ctx, volumeOwnerId: string) {
 	);
 }
 
+/** Whether a policy's volume is the data of an LSDC instance, whose SQLite needs `lsdcBackupScript`. */
+async function isLsdcData(ctx: Ctx, svc: ServiceRow, volumeOwnerId: string) {
+	if (!svc.stackId) return false;
+	const [row] = await ctx.db
+		.select({ id: mount.id })
+		.from(mount)
+		.innerJoin(stack, eq(stack.id, svc.stackId))
+		.where(
+			and(
+				eq(mount.id, volumeOwnerId),
+				eq(mount.target, "/data"),
+				eq(stack.templateId, "lsdc"),
+			),
+		);
+	return row !== undefined;
+}
+
 function labels(ctx: Ctx, orgId: string, resource: string, kind: string) {
 	return {
 		[LABEL_MANAGED]: "true",
@@ -211,46 +261,108 @@ function labels(ctx: Ctx, orgId: string, resource: string, kind: string) {
 	};
 }
 
-/** Scales the service to zero for `fn`, keeping the reconciler off it, then back. */
+async function waitForLock(ctx: Ctx, key: string) {
+	const release = await holdLock(ctx.bus.redis, key, JOB_TIMEOUT_S * 1000);
+	if (!release)
+		throw new Error(
+			"another backup, restore or deployment did not finish in time; nothing was changed",
+		);
+	return release;
+}
+
+/** The restore that keeps this service at zero replicas. */
+export async function restoreHold(ctx: Ctx, serviceId: string) {
+	const [row] = await ctx.db
+		.select({
+			runId: service.restoreRunId,
+			status: backupRun.status,
+			volumeName: backupPolicy.volumeName,
+		})
+		.from(service)
+		.leftJoin(backupRun, eq(backupRun.id, service.restoreRunId))
+		.leftJoin(backupPolicy, eq(backupPolicy.id, backupRun.policyId))
+		.where(and(eq(service.id, serviceId), isNotNull(service.restoreRunId)));
+	return row;
+}
+
+const setHold = (ctx: Ctx, serviceId: string, runId: string | null) =>
+	ctx.db
+		.update(service)
+		.set({ restoreRunId: runId })
+		.where(eq(service.id, serviceId));
+
+/**
+ * Scales the service to zero for `fn`, keeping deployments and the reconciler off it, then back,
+ * unless a restore left it on hold.
+ */
 async function paused<T>(
 	ctx: Ctx,
 	svc: ServiceRow,
 	runId: string,
 	fn: () => Promise<T>,
 ): Promise<T> {
+	const release = await waitForLock(ctx, serviceLock(svc.id));
 	const name = svcName(ctx, svc.id);
-	const live = await ctx.docker.services.inspect(name).catch(() => undefined);
-	const mode = live?.Spec.Mode;
-	const replicas =
-		mode && "Replicated" in mode ? (mode.Replicated.Replicas ?? 1) : 0;
-	if (!live || replicas === 0) return fn();
-	await ctx.bus.redis.send("SET", [
-		PAUSE_KEY(svc.id),
-		runId,
-		"PX",
-		String(JOB_TIMEOUT_S * 1000),
-	]);
-	const scale = (n: number) =>
-		upsertService(ctx, undefined, live.Spec, (current) => ({
+	const key = PAUSE_KEY(svc.id);
+	const scale = async (n: number) => {
+		const live = await ctx.docker.services.inspect(name);
+		await upsertService(ctx, undefined, live.Spec, (current) => ({
 			...current.Spec,
 			Mode: { Replicated: { Replicas: n } },
 		}));
+	};
 	try {
-		await scale(0);
-		for (let i = 0; i < 120; i++) {
-			const tasks = await ctx.docker.tasks.list({ service: [name] });
-			if (!tasks.some((t) => t.Status.State === "running")) break;
-			await Bun.sleep(500);
+		const live = await ctx.docker.services.inspect(name).catch(() => undefined);
+		const mode = live?.Spec.Mode;
+		const now =
+			mode && "Replicated" in mode ? (mode.Replicated.Replicas ?? 1) : 0;
+		// Our own key: the worker died in an earlier attempt and the service is still at zero.
+		const [owner, before] = ((await ctx.bus.redis.get(key)) ?? "").split(":");
+		const replicas = owner === runId ? Number(before) : now;
+		await ctx.bus.redis.send("SET", [
+			key,
+			`${runId}:${replicas}`,
+			"PX",
+			String(JOB_TIMEOUT_S * 1000),
+		]);
+		try {
+			if (now) await scale(0);
+			if (live) await stopped(ctx, name, live.Spec);
+			return await fn();
+		} finally {
+			// Unreadable counts as held: a service that stays off loses nothing.
+			const held = await restoreHold(ctx, svc.id).catch(() => true);
+			if (replicas && !held)
+				await scale(replicas).catch((e) =>
+					log("error", "could not scale the service back after a backup", {
+						serviceId: svc.id,
+						error: errMsg(e),
+					}),
+				);
+			await ctx.bus.redis.del(key);
 		}
-		return await fn();
 	} finally {
-		await scale(replicas).catch((e) =>
-			log("error", "could not scale the service back after a backup", {
-				serviceId: svc.id,
-				error: errMsg(e),
-			}),
+		await release();
+		// A deployment that came meanwhile, and a service that was already off when we started.
+		await enqueueDeploy(ctx.queues, svc.id).catch(() => {});
+		await enqueueReconcile(ctx.queues, "backup or restore ended").catch(
+			() => {},
 		);
-		await ctx.bus.redis.del(PAUSE_KEY(svc.id));
+	}
+}
+
+/** Waits until no container of the service is left: one that still writes would spoil the data. */
+async function stopped(ctx: Ctx, name: string, spec: ServiceSpec) {
+	const grace =
+		(spec.TaskTemplate.ContainerSpec?.StopGracePeriod ?? 1e10) / 1e6;
+	const deadline = Date.now() + grace + 60_000;
+	for (;;) {
+		const tasks = await ctx.docker.tasks.list({ service: [name] });
+		if (!tasks.some((t) => ["starting", "running"].includes(t.Status.State)))
+			return;
+		if (Date.now() > deadline)
+			throw new Error("the service did not stop in time; nothing was changed");
+		await Bun.sleep(500);
 	}
 }
 
@@ -264,7 +376,11 @@ export async function pausedServices(
 		| string
 		| null
 	)[];
-	return new Set(ids.filter((_, i) => vals[i]));
+	const held = await ctx.db
+		.select({ id: service.id })
+		.from(service)
+		.where(and(inArray(service.id, ids), isNotNull(service.restoreRunId)));
+	return new Set([...ids.filter((_, i) => vals[i]), ...held.map((s) => s.id)]);
 }
 
 /**
@@ -283,10 +399,13 @@ export async function withHelper<T>(
 		mounts: Mount[];
 		command?: string[];
 	},
-	fn: (swarmServiceId: string) => Promise<T>,
+	/** `signal` aborts when the container stops; see `unlessStopped`. */
+	fn: (swarmServiceId: string, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
 	const name = `${ctx.cfg.LS_NAME_PREFIX}ls-${o.kind}-${body(o.runId)}`;
 	const l = labels(ctx, o.orgId, o.runId, o.kind);
+	// Left by an attempt whose worker died.
+	await removeHelper(ctx, name);
 	const { ID } = await ctx.docker.services.create({
 		Name: name,
 		Labels: l,
@@ -296,6 +415,8 @@ export async function withHelper<T>(
 				Labels: l,
 				Env: o.env ?? [],
 				Mounts: o.mounts,
+				// `sleep` ignores SIGTERM, and there is nothing to finish.
+				StopGracePeriod: 1e9,
 				...(o.command ? { Command: o.command } : {}),
 			},
 			Placement: { Constraints: [`node.id==${o.nodeId}`] },
@@ -319,9 +440,41 @@ export async function withHelper<T>(
 				throw new Error(`${o.kind} container not running after 180s`);
 			await Bun.sleep(500);
 		}
-		return await fn(ID);
-	} finally {
+		const ac = new AbortController();
+		const watch = setInterval(async () => {
+			const tasks = await ctx.docker.tasks
+				.list({ service: [ID] })
+				.catch(() => undefined);
+			if (tasks && !tasks.some((t) => t.Status.State === "running"))
+				ac.abort(
+					new Error("The container doing the work stopped before it was done"),
+				);
+		}, 3_000);
+		const result = await fn(ID, ac.signal).finally(() => clearInterval(watch));
 		await ctx.docker.services.remove(ID).catch(() => {});
+		return result;
+	} catch (e) {
+		// What failed may still be writing: wait for its container.
+		await removeHelper(ctx, ID).catch(() => {});
+		throw e;
+	}
+}
+
+/** Removes a helper and waits for its container: two must never write to one volume. */
+async function removeHelper(ctx: Ctx, nameOrId: string) {
+	const old = await ctx.docker.services
+		.inspect(nameOrId)
+		.catch(() => undefined);
+	if (!old) return;
+	await ctx.docker.services.remove(old.ID);
+	for (const deadline = Date.now() + 60_000; ; await Bun.sleep(500)) {
+		const tasks = await ctx.docker.tasks.list();
+		if (
+			!tasks.some((t) => t.ServiceID === old.ID && t.Status.State === "running")
+		)
+			return;
+		if (Date.now() > deadline)
+			throw new Error("the container of an earlier attempt did not stop");
 	}
 }
 
@@ -410,7 +563,15 @@ async function readBackup(
 	}
 	const d = new Decrypter();
 	d.addIdentity(identity);
-	return d.decrypt(body);
+	try {
+		return await d.decrypt(body);
+	} catch (e) {
+		if (/no identity matched/.test(errMsg(e)))
+			throw new Error(
+				"this backup was encrypted with another key: the one its policy has now does not open it. Nothing was changed.",
+			);
+		throw e;
+	}
 }
 
 /** Reads the whole stored object and fails when it is not the one the backup wrote. */
@@ -439,6 +600,10 @@ function stamp(d: Date) {
 /** Dumps or archives, streaming into a multipart upload; returns size and checksum. */
 async function backup(ctx: Ctx, l: Loaded, run: Run) {
 	const { policy, svc } = l;
+	if (policy.target === "volume" && svc.restoreRunId)
+		throw new Error(
+			"a restore of this service did not finish, so its data was not copied and the older backups are kept. Restore again or start the service first.",
+		);
 	const dest = await openDestination(ctx, policy.s3DestinationId, {
 		runId: run.id,
 		orgId: l.orgId,
@@ -464,6 +629,7 @@ async function backup(ctx: Ctx, l: Loaded, run: Run) {
 			});
 		}
 		const nodeId = await volumeNode(ctx, svc);
+		const lsdc = await isLsdcData(ctx, svc, policy.volumeName ?? "");
 		return ctx.nodes.runJob(nodeId, {
 			kind: "container",
 			image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
@@ -474,10 +640,12 @@ async function backup(ctx: Ctx, l: Loaded, run: Run) {
 					type: "volume",
 					source: await volumeDockerName(ctx, policy.volumeName ?? ""),
 					target: "/data",
-					readOnly: true,
+					// Reading a database in WAL mode takes locks in its -shm file.
+					readOnly: !lsdc,
 				},
 			],
-			script: volumeBackupScript,
+			script: lsdc ? lsdcBackupScript : volumeBackupScript,
+			...(lsdc ? { capabilities: LSDC_CAPABILITIES } : {}),
 			timeoutSec: JOB_TIMEOUT_S,
 			outputLimitBytes: Number.MAX_SAFE_INTEGER,
 			ackWindowBytes: ACK_WINDOW_BYTES,
@@ -542,7 +710,11 @@ async function backup(ctx: Ctx, l: Loaded, run: Run) {
 			throw e;
 		}
 		tick("done", size, true);
-		return { key, size, checksum: `sha256:${hash.digest("hex")}`, dest };
+		const note = stderr
+			.split("\n")
+			.find((line) => line.startsWith(NOTE))
+			?.slice(NOTE.length);
+		return { key, size, checksum: `sha256:${hash.digest("hex")}`, dest, note };
 	};
 	return isVolume && policy.pauseService ? paused(ctx, svc, run.id, go) : go();
 }
@@ -618,7 +790,7 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 			env: VERIFY_ENV[engine],
 			mounts: [{ Type: "tmpfs", Target: VERIFY_DATA_DIR[engine] }],
 		},
-		async (helperId) => {
+		async (helperId, signal) => {
 			const target = { kind: "service" as const, serviceId: helperId };
 			tick("starting", 0, true);
 			await script(ctx, nodeId, target, readyScript(engine), 200);
@@ -628,12 +800,14 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 				{
 					timeoutMs: JOB_TIMEOUT_S * 1000,
 					stdinWindowBytes: STDIN_WINDOW_BYTES,
+					signal,
 				},
 			);
-			await feed(
-				exec,
-				await readBackup(ctx, policy, dest, src.objectKey),
-				(b) => tick("restoring", b),
+			await unlessStopped(
+				signal,
+				feed(exec, await readBackup(ctx, policy, dest, src.objectKey), (b) =>
+					tick("restoring", b),
+				),
 			);
 			const sanity = judgeSanity(
 				engine,
@@ -648,110 +822,282 @@ async function verify(ctx: Ctx, l: Loaded, run: Run, sourceId?: string) {
 
 async function restore(ctx: Ctx, l: Loaded, run: Run, job: BackupJob) {
 	const { policy } = l;
-	const src = await sourceRun(ctx, policy.id, job.sourceRunId);
-	const dest = await openDestination(
-		ctx,
-		src.s3DestinationId ?? policy.s3DestinationId,
-	);
-	const tick = progress(ctx, run.id, src.sizeBytes);
 	const targetId = job.targetServiceId ?? policy.serviceId;
 	const [target] = await ctx.db
 		.select()
 		.from(service)
 		.where(eq(service.id, targetId));
 	if (!target) throw new Error("the target service is gone");
+	if (job.settleOnly) return restoreVolume(ctx, l, run, job, target);
+	const src = await sourceRun(ctx, policy.id, job.sourceRunId);
+	if (policy.target === "volume")
+		return restoreVolume(ctx, l, run, job, target, src);
 
-	if (policy.target === "database") {
-		await checkStored(dest, src, (b) => tick("checking", b));
-		tick("waiting for the database", 0, true);
-		const t = await waitForTask(
-			ctx,
-			target.id,
-			10 * 60_000,
-			target.id !== policy.serviceId,
-		);
-		const engine = engineOf(target);
-		await script(
-			ctx,
-			t.nodeId,
-			{ kind: "task", taskId: t.taskId },
-			readyScript(engine),
-			200,
-		);
-		const exec = ctx.nodes.exec(
-			t.nodeId,
-			{
-				target: { kind: "task", taskId: t.taskId },
-				cmd: ["sh", "-c", restoreScript(engine)],
-				stdin: true,
-			},
-			{ timeoutMs: JOB_TIMEOUT_S * 1000, stdinWindowBytes: STDIN_WINDOW_BYTES },
-		);
-		await feed(exec, await readBackup(ctx, policy, dest, src.objectKey), (b) =>
-			tick("restoring", b),
-		);
-		tick("done", src.sizeBytes ?? 0, true);
-		return `Restored into ${target.name}`;
-	}
+	const dest = await openDestination(
+		ctx,
+		src.s3DestinationId ?? policy.s3DestinationId,
+	);
+	const tick = progress(ctx, run.id, src.sizeBytes);
+	await checkStored(dest, src, (b) => tick("checking", b));
+	tick("waiting for the database", 0, true);
+	const t = await waitForTask(
+		ctx,
+		target.id,
+		10 * 60_000,
+		target.id !== policy.serviceId,
+	);
+	const engine = engineOf(target);
+	await script(
+		ctx,
+		t.nodeId,
+		{ kind: "task", taskId: t.taskId },
+		readyScript(engine),
+		200,
+	);
+	const exec = ctx.nodes.exec(
+		t.nodeId,
+		{
+			target: { kind: "task", taskId: t.taskId },
+			cmd: ["sh", "-c", restoreScript(engine)],
+			stdin: true,
+		},
+		{ timeoutMs: JOB_TIMEOUT_S * 1000, stdinWindowBytes: STDIN_WINDOW_BYTES },
+	);
+	await feed(exec, await readBackup(ctx, policy, dest, src.objectKey), (b) =>
+		tick("restoring", b),
+	);
+	tick("done", src.sizeBytes ?? 0, true);
+	return `Restored into ${target.name}`;
+}
 
+/**
+ * Into a fresh volume, or over the service's own. Over its own, the archive is unpacked beside the
+ * data and swapped in at the end, and `service.restoreRunId` keeps the service off from before the
+ * first write until the volume holds one whole set of data, through crashes of this worker too.
+ */
+async function restoreVolume(
+	ctx: Ctx,
+	l: Loaded,
+	run: Run,
+	job: BackupJob,
+	target: ServiceRow,
+	src?: Run & { objectKey: string },
+) {
+	const { policy } = l;
+	const tick = progress(ctx, run.id, src?.sizeBytes ?? null);
+	const held = await restoreHold(ctx, target.id);
+	if (
+		!job.newVolume &&
+		held?.volumeName &&
+		held.volumeName !== policy.volumeName
+	)
+		throw new Error(
+			`a restore of another volume of ${target.name} did not finish; restore that one again or start the service first`,
+		);
 	const nodeId = await volumeNode(ctx, target);
 	const volume = job.newVolume
 		? `${ctx.cfg.LS_NAME_PREFIX}ls-vol-${body(run.id)}`
 		: await volumeDockerName(ctx, policy.volumeName ?? "");
-	await withHelper(
-		ctx,
-		{
-			runId: run.id,
-			orgId: l.orgId,
-			kind: "rst",
-			nodeId,
-			image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
-			command: ["sleep", String(JOB_TIMEOUT_S)],
-			mounts: [
-				{
-					Type: "volume",
-					Source: volume,
-					Target: "/data",
-					VolumeOptions: {
-						Labels: labels(
-							ctx,
-							l.orgId,
-							job.newVolume ? run.id : (policy.volumeName ?? ""),
-							"volume",
-						),
+	type Helper = {
+		sh: (text: string) => Promise<string>;
+		pipe: (cmd: string, phase: string) => Promise<void>;
+	};
+	const inHelper = <T>(fn: (h: Helper) => Promise<T>) =>
+		withHelper(
+			ctx,
+			{
+				runId: run.id,
+				orgId: l.orgId,
+				kind: "rst",
+				nodeId,
+				image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
+				command: ["sleep", String(JOB_TIMEOUT_S)],
+				mounts: [
+					{
+						Type: "volume",
+						Source: volume,
+						Target: "/data",
+						VolumeOptions: {
+							Labels: labels(
+								ctx,
+								l.orgId,
+								job.newVolume ? run.id : (policy.volumeName ?? ""),
+								"volume",
+							),
+						},
 					},
-				},
-			],
-		},
-		async (helperId) => {
-			const pipe = async (cmd: string, phase: string) =>
-				feed(
-					ctx.nodes.exec(
-						nodeId,
-						{
-							target: { kind: "service", serviceId: helperId },
-							cmd: ["sh", "-c", cmd],
-							stdin: true,
-						},
-						{
-							timeoutMs: JOB_TIMEOUT_S * 1000,
-							stdinWindowBytes: STDIN_WINDOW_BYTES,
-						},
-					),
-					await readBackup(ctx, policy, dest, src.objectKey),
-					(b) => tick(phase, b),
-				);
-			const write = () => pipe(volumeRestoreScript, "restoring");
-			// A new volume has no writer to race and nothing to lose.
-			if (job.newVolume) return write();
-			await pipe(volumeCheckScript, "checking");
-			await paused(ctx, target, run.id, write);
-		},
-	);
-	tick("done", src.sizeBytes ?? 0, true);
-	return job.newVolume
-		? `Restored into volume ${volume}`
-		: `Restored ${target.name}'s volume`;
+				],
+			},
+			(serviceId, signal) => {
+				const target = { kind: "service" as const, serviceId };
+				return fn({
+					sh: (text) =>
+						unlessStopped(signal, script(ctx, nodeId, target, text, 3600)),
+					pipe: async (cmd, phase) => {
+						if (!src) throw new Error("no backup to read");
+						const dest = await openDestination(
+							ctx,
+							src.s3DestinationId ?? policy.s3DestinationId,
+						);
+						const archive = await readBackup(ctx, policy, dest, src.objectKey);
+						const exec = ctx.nodes.exec(
+							nodeId,
+							{ target, cmd: ["sh", "-c", cmd], stdin: true },
+							{
+								timeoutMs: JOB_TIMEOUT_S * 1000,
+								stdinWindowBytes: STDIN_WINDOW_BYTES,
+								signal,
+							},
+						);
+						await unlessStopped(
+							signal,
+							feed(exec, archive, (b) => tick(phase, b)),
+						);
+					},
+				});
+			},
+		);
+
+	// A new volume has no writer to race and nothing to lose.
+	if (job.newVolume) {
+		await inHelper((h) => h.pipe(volumeRestoreScript, "restoring"));
+		tick("done", src?.sizeBytes ?? 0, true);
+		return `Restored into volume ${volume}`;
+	}
+
+	/** Finishes or undoes an interrupted swap and lifts the hold; tells whose data the volume has. */
+	const settle = async ({ sh }: Helper) => {
+		const state = (await sh(volumeSettleScript)).trim();
+		await setHold(ctx, target.id, null);
+		if (state === "old") await sh(`rm -rf ${RESTORE_DIR}`);
+		return state;
+	};
+	const staysOff = (e: unknown, why?: unknown) =>
+		new Error(
+			`${why ? `${errMsg(why)}. ` : ""}${target.name} stays off: the restore stopped halfway and the server could not finish or undo it (${errMsg(e)}). The data from before was not deleted. Restore again, or start the service, once the server answers.`,
+		);
+
+	await inHelper(async (h) => {
+		const check = () => h.pipe(volumeCheckScript, "checking");
+		// While the service still runs: a damaged backup or a full disk costs no downtime.
+		if (!held) await check();
+		tick("waiting for the service to stop", 0, true);
+		await paused(ctx, target, run.id, async () => {
+			if (held) {
+				const state = await settle(h).catch((e) => {
+					throw staysOff(e);
+				});
+				// An earlier attempt of this same run had already swapped everything in.
+				if (state === "new" && (job.settleOnly || held.runId === run.id))
+					return;
+				if (job.settleOnly)
+					throw new Error(
+						`The restore was undone: ${target.name} has the data from before it.`,
+					);
+				await check();
+			}
+			// Before the hold: held without this folder means that the swap was over.
+			await h.sh(`mkdir -p ${RESTORE_DIR}`).catch((e) => {
+				throw new Error(`${errMsg(e)}. Nothing was changed.`);
+			});
+			try {
+				await setHold(ctx, target.id, run.id);
+				await h.pipe(volumeRestoreScript, "restoring");
+				await setHold(ctx, target.id, null);
+			} catch (e) {
+				// A fresh helper: the old one may be dead, or still writing.
+				const state = await inHelper(settle).catch((x) => {
+					throw staysOff(x, e);
+				});
+				if (state === "old")
+					throw new Error(
+						`${errMsg(e)}. ${target.name} has the data from before the restore.`,
+					);
+			}
+		});
+	});
+	tick("done", src?.sizeBytes ?? 0, true);
+	return `Restored ${target.name}'s volume`;
+}
+
+/** `work`, or the reason its helper stopped: Docker may leave an exec's stream open then. */
+async function unlessStopped<T>(signal: AbortSignal, work: Promise<T>) {
+	try {
+		return await Promise.race([
+			work,
+			new Promise<never>((_, reject) =>
+				signal.addEventListener("abort", () => reject(signal.reason)),
+			),
+		]);
+	} catch (e) {
+		if (/no running container/.test(errMsg(e)))
+			throw new Error(
+				"The container doing the work stopped before it was done",
+			);
+		throw signal.aborted ? signal.reason : e;
+	}
+}
+
+/**
+ * Runs whose job is gone: BullMQ runs one again after its worker died, but only once. The run
+ * fails, and a service that a restore holds stays off until someone restores again or starts it.
+ */
+export async function failLostRuns(ctx: Ctx) {
+	const rows = await ctx.db
+		.select({
+			run: backupRun,
+			orgId: project.organizationId,
+			svc: { id: service.id, name: service.name, hold: service.restoreRunId },
+		})
+		.from(backupRun)
+		.innerJoin(backupPolicy, eq(backupPolicy.id, backupRun.policyId))
+		.innerJoin(
+			service,
+			eq(
+				service.id,
+				sql`coalesce(${backupRun.targetServiceId}, ${backupPolicy.serviceId})`,
+			),
+		)
+		.innerJoin(environment, eq(environment.id, service.environmentId))
+		.innerJoin(project, eq(project.id, environment.projectId))
+		.where(
+			and(
+				eq(backupRun.status, "running"),
+				lt(backupRun.startedAt, new Date(Date.now() - 60_000)),
+			),
+		);
+	if (!rows.length) return;
+	// By the run in its data: the job of a scheduled run has an id of its own.
+	const jobs = await ctx.queues.backup.getJobs([
+		"active",
+		"waiting",
+		"delayed",
+		"prioritized",
+	]);
+	const alive = new Set(jobs.map((j) => j?.data.runId));
+	for (const { run, orgId, svc } of rows) {
+		if (alive.has(run.id)) continue;
+		const error = `The ${run.kind} stopped twice because the worker stopped.${svc.hold === run.id ? ` ${svc.name} stays off, because its volume may hold both the data from before and part of the restored data. Restore again, or start the service: both finish or undo this restore first.` : ""}`;
+		await ctx.db
+			.update(backupRun)
+			.set({ status: "failed", error, finishedAt: new Date() })
+			.where(and(eq(backupRun.id, run.id), eq(backupRun.status, "running")));
+		const key = PAUSE_KEY(svc.id);
+		if ((await ctx.bus.redis.get(key))?.startsWith(`${run.id}:`))
+			await ctx.bus.redis.del(key);
+		await ctx.bus.publish(
+			"backup.failed",
+			orgId,
+			{ type: "backup_run", id: run.id },
+			{
+				serviceId: svc.id,
+				serviceName: svc.name,
+				policyId: run.policyId,
+				kind: run.kind,
+				error,
+			},
+		);
+	}
 }
 
 /** The row for this job: the api's (run now, restore) or a new one for a scheduler tick. */
@@ -789,7 +1135,7 @@ export async function processBackupJob(
 	job: BackupJob,
 	updateData?: (d: BackupJob) => Promise<void>,
 ): Promise<Run | undefined> {
-	const l = await load(ctx, job.policyId);
+	let l = await load(ctx, job.policyId);
 	if (!l) return;
 	if (!job.runId && !l.policy.enabled) return;
 	if (!job.runId) {
@@ -797,13 +1143,45 @@ export async function processBackupJob(
 		// A stalled job that runs again then finds its row instead of starting a second one.
 		await updateData?.(job);
 	}
-	const run = await claimRow(ctx, job);
+	let run = await claimRow(ctx, job);
 	if (run.status !== "running") return run;
+	// One job at a time per volume, and per policy for dumps: retention must see every finished run.
+	const lock =
+		l.policy.target === "volume"
+			? `volume:${await volumeDockerName(ctx, l.policy.volumeName ?? "")}`
+			: job.kind === "backup" && l.policy.id;
+	const release = lock
+		? await waitForLock(ctx, `ls:lock:backup:${lock}`).catch(() => undefined)
+		: async () => {};
+	try {
+		// The wait can be long: read again what it may have changed.
+		l = await load(ctx, job.policyId);
+		run = await claimRow(ctx, job);
+		if (!l || run.status !== "running") return run;
+		return await processRun(ctx, l, run, job, release !== undefined);
+	} finally {
+		await release?.();
+	}
+}
+
+async function processRun(
+	ctx: Ctx,
+	l: Loaded,
+	run: Run,
+	job: BackupJob,
+	locked: boolean,
+): Promise<Run | undefined> {
 	const started = Date.now();
 	let patch: Partial<Run>;
+	let written: { dest: BackupDestination; key: string } | undefined;
 	try {
+		if (!locked)
+			throw new Error(
+				"another backup or restore of this data did not finish in time; nothing was changed",
+			);
 		if (job.kind === "backup") {
-			const { key, size, checksum, dest } = await backup(ctx, l, run);
+			const { key, size, checksum, dest, note } = await backup(ctx, l, run);
+			written = { dest, key };
 			patch = {
 				status: "succeeded",
 				objectKey: key,
@@ -818,8 +1196,10 @@ export async function processBackupJob(
 				});
 				return [];
 			});
-			if (pruned.length)
-				patch.detail = `Retention deleted ${pruned.length} older backup${pruned.length === 1 ? "" : "s"}`;
+			const kept =
+				pruned.length &&
+				`Retention deleted ${pruned.length} older backup${pruned.length === 1 ? "" : "s"}`;
+			patch.detail = [note, kept].filter(Boolean).join(". ") || null;
 		} else if (job.kind === "verify") {
 			patch = {
 				status: "succeeded",
@@ -844,6 +1224,8 @@ export async function processBackupJob(
 		.set({ ...patch, finishedAt: new Date() })
 		.where(eq(backupRun.id, run.id))
 		.returning();
+	// The service was deleted meanwhile, and its rows with it: nothing would ever remove this object.
+	if (!done) await written?.dest.delete(written.key).catch(() => {});
 	await ctx.bus
 		.publish(
 			patch.status === "succeeded" ? "backup.succeeded" : "backup.failed",

@@ -9,6 +9,7 @@ import { loadService } from "@logistack/worker/load";
 import { eq, inArray } from "drizzle-orm";
 import type { Ctx } from "../../worker/src/ctx.ts";
 import { processService } from "../../worker/src/deploy.ts";
+import { redisFor } from "../src/redis.ts";
 import {
 	type Harness,
 	hasDocker,
@@ -346,7 +347,8 @@ describe.skipIf(!hasDocker)("external secrets (Vault)", () => {
 		const ctx = {
 			...h.deps,
 			docker: untouchable,
-			bus: untouchable,
+			// The deployment lock lives in Redis.
+			bus: { redis: redisFor(h.config.REDIS_URL) },
 			queues: untouchable,
 			nodes: untouchable,
 		} as unknown as Ctx;

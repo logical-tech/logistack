@@ -59,8 +59,21 @@ export const BackupJob = z.object({
 	targetServiceId: z.string().optional(),
 	/** Volume restore only: into a fresh volume beside the original instead of over it. */
 	newVolume: z.boolean().optional(),
+	/** Finish or undo the interrupted restore `runId` and read no backup. */
+	settleOnly: z.boolean().optional(),
 });
 export type BackupJob = z.infer<typeof BackupJob>;
+
+/** An interrupted restore, or one in progress, that keeps its service at zero replicas. */
+export const RestoreHold = z.object({
+	runId: z.string(),
+	/** False: it stopped, and the service waits for someone to restore again or start it. */
+	running: z.boolean(),
+	error: z.string().nullable(),
+	/** The backup it reads; null once retention deleted it. */
+	sourceRunId: z.string().nullable(),
+});
+export type RestoreHold = z.infer<typeof RestoreHold>;
 
 export const ScheduleJob = z.object({
 	scheduleId: z.string(),

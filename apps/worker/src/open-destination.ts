@@ -1,4 +1,4 @@
-import { decrypt, storageEngineDefs } from "@logistack/core";
+import { decrypt, dockerName, storageEngineDefs } from "@logistack/core";
 import { instanceSettings, node, s3Destination, service } from "@logistack/db";
 import { LABEL_KIND, LABEL_ORG, LABEL_RESOURCE } from "@logistack/docker";
 import {
@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 import type { Ctx } from "./ctx.ts";
 import {
 	isRcloneKind,
+	isServerDisk,
 	type LocalEnv,
 	localDestination,
 	localSettings,
@@ -44,17 +45,9 @@ export async function openDestination(
 	if (!d) throw new Error(`backup destination ${id} is gone`);
 	if (d.kind === "s3") return openS3(ctx, d);
 	if (d.kind === "local") {
-		if (!d.nodeId)
-			throw new Error(`backup destination ${d.name}: its node was removed`);
-		const [n] = await ctx.db
-			.select({ swarm: node.swarmNodeId })
-			.from(node)
-			.where(eq(node.id, d.nodeId));
-		if (!n) throw new Error(`backup destination ${d.name}: its node is gone`);
 		return localDestination({
 			nodes: ctx.nodes,
-			swarmNodeId: n.swarm,
-			path: localSettings.parse(d.config).path,
+			...(await localFolder(ctx, d)),
 			image: ctx.cfg.LS_BACKUP_TOOLS_IMAGE,
 			jobName: () =>
 				`${ctx.cfg.LS_NAME_PREFIX}ls-dst-${crypto.randomUUID().slice(0, 12)}`,
@@ -85,6 +78,22 @@ export async function openDestination(
 		if (config.kind === "sftp") config.settings.host = address;
 	}
 	return rcloneDestination(config);
+}
+
+async function localFolder(ctx: Ctx, d: Row) {
+	if (isServerDisk(d))
+		return {
+			swarmNodeId: (await ctx.docker.info()).Swarm.NodeID,
+			path: `${ctx.cfg.LS_NAME_PREFIX}${dockerName("vol", d.id)}`,
+		};
+	if (!d.nodeId)
+		throw new Error(`backup destination ${d.name}: its node was removed`);
+	const [n] = await ctx.db
+		.select({ swarm: node.swarmNodeId })
+		.from(node)
+		.where(eq(node.id, d.nodeId));
+	if (!n) throw new Error(`backup destination ${d.name}: its node is gone`);
+	return { swarmNodeId: n.swarm, path: localSettings.parse(d.config).path };
 }
 
 async function openS3(ctx: Ctx, d: Row): Promise<BackupDestination> {

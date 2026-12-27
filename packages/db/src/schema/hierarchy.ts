@@ -170,6 +170,11 @@ export const service = pgTable(
 		 * it to a new one; null: the service id.
 		 */
 		dataVolumeId: text("data_volume_id"),
+		/**
+		 * The restore writing this service's volume. The service stays at zero replicas until the
+		 * worker clears it, which it does once the data is whole; a `backup_run` id.
+		 */
+		restoreRunId: text("restore_run_id"),
 		...timestamps,
 	},
 	(t) => [

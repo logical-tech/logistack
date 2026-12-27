@@ -1,15 +1,19 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import { CopyField } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
 import { type BackupPolicy, destinationsQuery } from "@/lib/api/backups";
+
+type PolicyRef = Pick<BackupPolicy, "id" | "s3DestinationId">;
 
 /**
  * The shell command that reads one backup without LogiStack: the AWS CLI and `age` for S3, and
  * for any other destination `age` over the file copied off it. Without a known object it names
  * the policy's folder and leaves the file name to fill in.
  */
-export function useDecryptCommand(policy: BackupPolicy, objectKey?: string) {
+export function useDecryptCommand(policy: PolicyRef, objectKey?: string) {
 	const { data: destinations } = useQuery(destinationsQuery);
 	const d = destinations?.find((x) => x.id === policy.s3DestinationId);
 	const key = objectKey ?? `backups/${policy.id}/<backup>.age`;
@@ -44,7 +48,7 @@ export function BackupKeyReveal({
 	policy,
 	encryptionKey,
 }: {
-	policy: BackupPolicy;
+	policy: PolicyRef;
 	encryptionKey: string;
 }) {
 	const command = useDecryptCommand(policy);
@@ -81,6 +85,60 @@ export function BackupKeyReveal({
 			</div>
 			<DecryptHelp command={command} />
 		</div>
+	);
+}
+
+/**
+ * Esc, the cross and a click outside ask first while a dialog shows a key: it is never shown again.
+ * They do nothing while the request that may bring one is on its way.
+ */
+export function useKeyGuard(
+	shown: boolean,
+	onOpenChange: (open: boolean) => void,
+) {
+	const [leaving, setLeaving] = useState(false);
+	const qc = useQueryClient();
+	return {
+		leaving: shown && leaving,
+		stay: () => setLeaving(false),
+		leave: () => {
+			setLeaving(false);
+			onOpenChange(false);
+		},
+		onOpenChange: (open: boolean) => {
+			if (!open && qc.isMutating()) return;
+			if (!open && shown) setLeaving(!leaving);
+			else onOpenChange(open);
+		},
+	};
+}
+
+export function KeyFooter({
+	guard,
+	onSaved,
+}: {
+	guard: ReturnType<typeof useKeyGuard>;
+	onSaved: () => void;
+}) {
+	return guard.leaving ? (
+		<DialogFooter className="sm:items-center">
+			<p
+				role="alert"
+				className="order-last text-sm text-pretty sm:order-none sm:mr-auto"
+			>
+				Close without the key? It is not shown again.
+			</p>
+			<Button variant="ghost" onClick={guard.leave}>
+				Close anyway
+			</Button>
+			<Button autoFocus onClick={guard.stay}>
+				Back to the key
+			</Button>
+		</DialogFooter>
+	) : (
+		<DialogFooter>
+			<Button onClick={onSaved}>I've saved the key</Button>
+		</DialogFooter>
 	);
 }
 

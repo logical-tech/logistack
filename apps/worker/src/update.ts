@@ -71,6 +71,11 @@ async function converge(
 	const deadline = now() + o.timeoutMs;
 	let lastError = "";
 	for (;;) {
+		// Before the status: an update that starts between the two reads then shows as in progress.
+		const tasks = await docker.tasks.list({
+			service: [serviceId],
+			"desired-state": ["running"],
+		});
 		const svc = await docker.services.inspect(serviceId);
 		if (imageOf(svc.Spec) !== image)
 			return {
@@ -79,10 +84,6 @@ async function converge(
 			};
 		const state = svc.UpdateStatus?.State;
 		if (state !== "updating" && state !== "rollback_started") {
-			const tasks = await docker.tasks.list({
-				service: [serviceId],
-				"desired-state": ["running"],
-			});
 			if (
 				tasks.every(
 					(t) =>
