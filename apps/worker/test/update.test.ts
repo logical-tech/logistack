@@ -9,6 +9,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { instanceSettings, instanceUpdate } from "@logistack/db";
+import { createDockerClient } from "@logistack/docker";
 import { Worker } from "bullmq";
 import { eq, sql } from "drizzle-orm";
 import { drain, resume } from "../src/drain.ts";
@@ -71,7 +72,15 @@ describe.skipIf(!hasSwarm)("instance update", () => {
 	const update = (tag: (step: string) => string, g = gate()) => {
 		journal = [];
 		const o = { local: true, timeoutMs: 20_000, pollMs: 200 };
-		return runUpdate(t.ctx.docker, targets(tag), report, o, g);
+		// Not the harness's client: it cuts every monitor to 1.5 s.
+		const client = createDockerClient({ socketPath: t.ctx.cfg.DOCKER_SOCKET });
+		// A loaded machine: Swarm starts the update between the reads that judge it.
+		const { list } = client.tasks;
+		client.tasks.list = async (...args) => {
+			await Bun.sleep(400);
+			return list(...args);
+		};
+		return runUpdate(client, targets(tag), report, o, g);
 	};
 
 	beforeAll(async () => {
@@ -107,7 +116,9 @@ describe.skipIf(!hasSwarm)("instance update", () => {
 				...["--replicas", step === "logistack-api" ? "2" : "1"],
 				...["--update-parallelism", "0", "--rollback-parallelism", "0"],
 				...["--stop-grace-period", "1s", "--restart-delay", "1s"],
-				...["--update-monitor", "1s", "--update-failure-action", "rollback"],
+				// The one that breaks: a slow machine may report its exit seconds after its start.
+				...["--update-monitor", step === "caddy" ? "5s" : "1s"],
+				...["--update-failure-action", "rollback"],
 				...["--rollback-monitor", "1s"],
 				...[ref("1"), "sh", "-c"],
 				"[ -f /etc/alpine-release ] && exit 1; exec sleep 3600",
@@ -187,6 +198,13 @@ describe.skipIf(!hasSwarm)("instance update", () => {
 		const before = await Promise.all(STEPS.map(live));
 		expect(await update(() => "2")).toEqual({ ok: true });
 		expect(await Promise.all(STEPS.map(live))).toEqual(before);
+
+		// A service at zero replicas has no task to wait for.
+		docker("service", "scale", "-d", `${name("caddy")}=0`);
+		expect(await update((s) => (s === "caddy" ? "1" : "2"))).toEqual({
+			ok: true,
+		});
+		expect(await running()).toEqual(["2", "2", "1", "2"]);
 	}, 90_000);
 
 	test("the migration job runs the new image with the api's secrets, and its failure is reported", async () => {
