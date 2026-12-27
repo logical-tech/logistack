@@ -8,7 +8,7 @@
 	"logo": "logos/lsdc.svg",
 	"website": "https://github.com/logical-tech/LSDC",
 	"docs": "https://github.com/logical-tech/LSDC#readme",
-	"version": "0.7.0",
+	"version": "0.8.0",
 	"source": {
 		"kind": "logistack",
 		"path": "packages/templates/own/lsdc.json",
@@ -76,7 +76,7 @@
 			],
 			"files": [],
 			"kind": "application",
-			"image": "ghcr.io/logical-tech/lsdc:0.7.0",
+			"image": "ghcr.io/logical-tech/lsdc:0.8.0",
 			"ports": [],
 			"public": {
 				"port": 3000,
