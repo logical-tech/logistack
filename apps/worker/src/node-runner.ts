@@ -112,6 +112,8 @@ export async function feed(
 			if (c.stream === "stderr")
 				err = tail(err + dec.decode(c.data, { stream: true }), 4000);
 	})();
+	// Closing the exec fails this too, and nobody awaits it then: unhandled, it would end the worker.
+	drain.catch(() => {});
 	let bytes = 0;
 	try {
 		for await (const chunk of source) {

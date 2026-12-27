@@ -198,7 +198,8 @@ describe.skipIf(!hasSwarm)("agent bridge: enrollment and NodeRunner", () => {
 			createdAt: new Date(),
 		});
 		await until("agent connected", connected, 40_000);
-		expect(logged("connected", { enrolled: true })).toBeDefined();
+		// Its log line comes through a pipe, after the gateway has the node.
+		await until("connected log", () => logged("connected", { enrolled: true }));
 
 		const [row] = await db
 			.select()
@@ -343,6 +344,27 @@ describe.skipIf(!hasSwarm)("agent bridge: enrollment and NodeRunner", () => {
 		await fed;
 		expect(produced).toBe(total);
 	}, 60_000);
+
+	test("a source that fails halfway fails the feed, and nothing else", async () => {
+		const unhandled: unknown[] = [];
+		const note = (e: unknown) => unhandled.push(e);
+		process.on("unhandledRejection", note);
+		try {
+			const h = runner.exec(nodeId, {
+				target: { kind: "task", taskId },
+				cmd: ["sh", "-c", "cat >/dev/null"],
+			});
+			const source = (async function* () {
+				yield new Uint8Array(1024);
+				throw new Error("the source broke");
+			})();
+			await expect(feed(h, source)).rejects.toThrow("the source broke");
+			await Bun.sleep(100);
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", note);
+		}
+	}, 30_000);
 
 	test("followLogs by service; leaving the loop stops the stream", async () => {
 		const lines: string[] = [];
