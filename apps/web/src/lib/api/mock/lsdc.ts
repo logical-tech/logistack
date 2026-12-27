@@ -52,9 +52,11 @@ let instances: LsdcInstance[] = [
 			destinationId: "s3d_r2",
 			destinationName: "Backups · R2",
 			offsite: true,
+			thisServer: false,
 			lastStatus: "succeeded",
 			lastGoodAt: ago(0.3),
 		},
+		restore: null,
 		createdAt: ago(212),
 	},
 	{
@@ -78,9 +80,11 @@ let instances: LsdcInstance[] = [
 			destinationId: "s3d_server",
 			destinationName: "This server",
 			offsite: false,
+			thisServer: true,
 			lastStatus: "succeeded",
 			lastGoodAt: ago(0.35),
 		},
+		restore: null,
 		createdAt: ago(61),
 	},
 	{
@@ -99,6 +103,7 @@ let instances: LsdcInstance[] = [
 		limits: { cpu: 1, ramMb: 1024, storageMb: 10_240 },
 		managed: true,
 		backup: null,
+		restore: null,
 		createdAt: ago(18),
 	},
 ];
@@ -132,6 +137,7 @@ async function turnOn(inst: LsdcInstance, { destinationId }: LsdcBackupInput) {
 		destinationId: d?.id ?? "s3d_server",
 		destinationName: d?.name ?? "This server",
 		offsite: d !== undefined,
+		thisServer: d === undefined,
 		lastStatus: null,
 		lastGoodAt: null,
 	};
@@ -190,6 +196,7 @@ export const mockLsdc: LsdcApi = {
 			limits: input.limits,
 			managed: true,
 			backup: null,
+			restore: null,
 			createdAt: new Date().toISOString(),
 		};
 		instances = [...instances, instance];

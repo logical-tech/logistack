@@ -435,6 +435,11 @@ async function createJobContainer(
 				Memory: job.limits.memoryBytes,
 				NanoCpus: job.limits.nanoCpus,
 			}),
+			...(job.capabilities && {
+				CapDrop: ["ALL"],
+				CapAdd: job.capabilities,
+				SecurityOpt: ["no-new-privileges"],
+			}),
 			...(job.host && { Privileged: true, PidMode: "host" }),
 		},
 	});

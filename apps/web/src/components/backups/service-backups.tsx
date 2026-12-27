@@ -52,7 +52,13 @@ import { formatDuration, relativeTime } from "@/lib/format";
 import { formatBytes } from "@/lib/metrics";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
-import { BackupKeyReveal, DecryptHelp, useDecryptCommand } from "./backup-key";
+import {
+	BackupKeyReveal,
+	DecryptHelp,
+	KeyFooter,
+	useDecryptCommand,
+	useKeyGuard,
+} from "./backup-key";
 import { RunStatusLabel } from "./schedule-parts";
 
 const ENGINE_DUMP: Record<string, string> = {
@@ -200,9 +206,17 @@ function EncryptDialog({
 		onOpenChange(o);
 		if (!o) setDone(null);
 	};
+	const guard = useKeyGuard(!!done?.encryptionKey, close);
 	return (
-		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="sm:max-w-lg">
+		<Dialog open={open} onOpenChange={guard.onOpenChange}>
+			<DialogContent
+				className="sm:max-w-lg"
+				onCloseAutoFocus={(e) => {
+					// The button that opened it is gone once the policy encrypts.
+					e.preventDefault();
+					document.getElementById(encryptionId(policy))?.focus();
+				}}
+			>
 				{done?.encryptionKey ? (
 					<>
 						<DialogHeader>
@@ -212,9 +226,7 @@ function EncryptDialog({
 							</DialogDescription>
 						</DialogHeader>
 						<BackupKeyReveal policy={done} encryptionKey={done.encryptionKey} />
-						<DialogFooter>
-							<Button onClick={() => close(false)}>I've saved the key</Button>
-						</DialogFooter>
+						<KeyFooter guard={guard} onSaved={() => close(false)} />
 					</>
 				) : (
 					<>
@@ -229,7 +241,10 @@ function EncryptDialog({
 							</DialogDescription>
 						</DialogHeader>
 						<DialogFooter>
-							<Button variant="outline" onClick={() => close(false)}>
+							<Button
+								variant="outline"
+								onClick={() => guard.onOpenChange(false)}
+							>
 								Cancel
 							</Button>
 							<Button
@@ -260,6 +275,8 @@ function EncryptDialog({
 	);
 }
 
+const encryptionId = (p: BackupPolicy) => `encryption-${p.id}`;
+
 function EncryptionLine({ policy }: { policy: BackupPolicy }) {
 	const [encrypting, setEncrypting] = useState(false);
 	const last = policy.lastRun?.objectKey;
@@ -271,7 +288,10 @@ function EncryptionLine({ policy }: { policy: BackupPolicy }) {
 		<>
 			{policy.encrypted ? (
 				<Collapsible className="sm:pl-11">
-					<CollapsibleTrigger className="group flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+					<CollapsibleTrigger
+						id={encryptionId(policy)}
+						className="group flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+					>
 						<Lock className="size-3.5" aria-hidden />
 						Encrypted with age
 						<span aria-hidden>·</span>
@@ -301,6 +321,7 @@ function EncryptionLine({ policy }: { policy: BackupPolicy }) {
 				<p className="text-xs text-muted-foreground sm:pl-11">
 					Stored unencrypted.{" "}
 					<button
+						id={encryptionId(policy)}
 						type="button"
 						className="font-medium text-foreground underline-offset-2 hover:underline"
 						onClick={() => setEncrypting(true)}

@@ -18,6 +18,7 @@ import { aiAgentConversation, aiAgentMessage, type Db } from "@logistack/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { type Actor, grantsFor } from "../actor.ts";
 import { createApp } from "../app.ts";
+import { redactResult } from "../audit.ts";
 import { acquireLease } from "../cluster.ts";
 import type { Deps } from "../env.ts";
 import { live } from "../live.ts";
@@ -697,11 +698,12 @@ async function runTool(
 		});
 		let output: unknown = clip(out.text, STORED_OUTPUT_CHARS);
 		try {
-			output = JSON.parse(out.text);
+			// Saved with the conversation and sent to the model: neither may hold a secret.
+			output = redactResult(JSON.parse(out.text), op.name);
 		} catch {}
-		return out.isError
-			? error(`${out.status}: ${clip(out.text, 4_000)}`)
-			: { state: "output-available", output };
+		if (!out.isError) return { state: "output-available", output };
+		const text = typeof output === "string" ? output : JSON.stringify(output);
+		return error(`${out.status}: ${clip(text, 4_000)}`);
 	} catch (err) {
 		return error(err instanceof Error ? err.message : String(err));
 	}

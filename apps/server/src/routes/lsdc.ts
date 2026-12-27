@@ -41,6 +41,7 @@ import { mutation } from "../audit.ts";
 import type { Env } from "../env.ts";
 import { Failure, notFound, one } from "../errors.ts";
 import { body, errors, IdParam, json, router, security } from "../openapi.ts";
+import { restoreHolds } from "../restore-hold.ts";
 import {
 	actorCan,
 	byParam,
@@ -142,6 +143,7 @@ async function backupsOf(c: Context<Env>, serviceIds: string[]) {
 			destinationId: destination.id,
 			destinationName: destination.name,
 			offsite: isOffsite(destination),
+			thisServer: isServerDisk(destination),
 			lastStatus: last.find((r) => r.policyId === p.id)?.status ?? null,
 			lastGoodAt:
 				good.find((r) => r.policyId === p.id)?.startedAt.toISOString() ?? null,
@@ -270,8 +272,9 @@ async function listInstances(
 			readable.push(r);
 	if (!readable.length) return [];
 	const serviceIds = readable.map((r) => r.service.id);
-	const [backups, hosts, vars] = await Promise.all([
+	const [backups, holds, hosts, vars] = await Promise.all([
 		backupsOf(c, serviceIds),
+		restoreHolds(db, serviceIds),
 		db
 			.select({ serviceId: domain.serviceId, hostname: domain.hostname })
 			.from(domain)
@@ -318,6 +321,7 @@ async function listInstances(
 			},
 			managed: env.LSDC_ENV_TYPE === "managed",
 			backup: backups.get(r.service.id) ?? null,
+			restore: holds.get(r.service.id) ?? null,
 			createdAt: r.stack.createdAt.toISOString(),
 		});
 	}

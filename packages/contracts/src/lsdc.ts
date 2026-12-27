@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RunStatus } from "./enums.ts";
+import { RestoreHold } from "./operations.ts";
 
 /** Limits of a managed LSDC instance: CPU and RAM on the container, storage enforced by LSDC. */
 export const LsdcLimits = z.object({
@@ -20,6 +21,8 @@ export const LsdcBackup = z.object({
 	destinationName: z.string(),
 	/** False: the copies are lost together with this server. */
 	offsite: z.boolean(),
+	/** On the disk of the server LogiStack runs on; false with `offsite` false is another of its machines. */
+	thisServer: z.boolean(),
 	/** How the newest run ended; null before the first one. */
 	lastStatus: RunStatus.nullable(),
 	/** When the newest good copy that still exists was started. */
@@ -75,6 +78,8 @@ export const LsdcInstance = z.object({
 	managed: z.boolean(),
 	/** Null: LogiStack makes no copy of this instance. */
 	backup: LsdcBackup.nullable(),
+	/** A restore that keeps the instance off; null normally. */
+	restore: RestoreHold.nullable(),
 	createdAt: z.string(),
 });
 export type LsdcInstance = z.infer<typeof LsdcInstance>;

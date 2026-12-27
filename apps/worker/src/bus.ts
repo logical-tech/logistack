@@ -93,6 +93,43 @@ export async function createBus(url: string): Promise<Bus> {
 	};
 }
 
+const RELEASE =
+	"if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
+const RENEW =
+	"if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
+const HOLD_MS = 30_000;
+
+/**
+ * Takes a lock for as long as its worker lives: renewed while held, free 30 s after a crash.
+ * Waits up to `waitMs` for it. Returns the release, or undefined when it is still taken.
+ */
+export async function holdLock(
+	redis: RedisClient,
+	key: string,
+	waitMs = 0,
+): Promise<(() => Promise<void>) | undefined> {
+	const token = crypto.randomUUID();
+	const deadline = Date.now() + waitMs;
+	while (
+		(await redis.send("SET", [key, token, "NX", "PX", String(HOLD_MS)])) !==
+		"OK"
+	) {
+		if (Date.now() >= deadline) return;
+		await Bun.sleep(500);
+	}
+	const renew = setInterval(
+		() =>
+			void redis
+				.send("EVAL", [RENEW, "1", key, token, String(HOLD_MS)])
+				.catch(() => {}),
+		HOLD_MS / 3,
+	);
+	return async () => {
+		clearInterval(renew);
+		await redis.send("EVAL", [RELEASE, "1", key, token]).catch(() => {});
+	};
+}
+
 /** Redis lock for one pass across worker replicas; returns false when another holder has it. */
 export async function withLock(
 	redis: RedisClient,
@@ -107,12 +144,7 @@ export async function withLock(
 		await fn();
 	} finally {
 		// Release only our own lock: a pass that outlived its TTL must not free the next holder's.
-		await redis.send("EVAL", [
-			"if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
-			"1",
-			key,
-			token,
-		]);
+		await redis.send("EVAL", [RELEASE, "1", key, token]);
 	}
 	return true;
 }

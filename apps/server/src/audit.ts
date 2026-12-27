@@ -12,11 +12,17 @@ export type AuditAction = `${string}.${string}`;
 
 // `config` holds a whole channel config (webhook URLs carry tokens), so it goes wholesale.
 const SECRET_KEY =
-	/password|secret|token|credential|private|authkey|apikey|api_key|accesskey|^headers$|webhookurl|dsn|connectionstring|^uri$|^value$|^config$|^manifest$|^composeyaml$|^originalyaml$/i;
+	/password|secret|token|credential|private|authkey|apikey|api_key|accesskey|backupkey|encryptionkey|webhookurl|dsn|connectionstring|^uri$/i;
+/** Whole documents and generic names: too much for the log, needed by whoever reads a result. */
+const LOG_ONLY =
+	/^headers$|^value$|^config$|^manifest$|^composeyaml$|^originalyaml$/i;
+const TOKEN_IN_URL = /^work_(share_create|me_ical_token)$/;
+/** `secretId`, `tokenPrefix`: about a secret, not the secret. */
+const ABOUT_SECRET = /(id|ids|name|prefix|hint|at|kind|status|ref)$/i;
 
 /** Fields that carry a secret in some mutations (`action`, or its MCP name) and are worth recording in others. */
 const SECRET_FIELDS: Record<string, RegExp> = {
-	key: /^ai_provider_key|^instance.sponsor$|^database.rows_write$/,
+	key: /^(ai_provider|ai_gateway|api)_key|^instance.sponsor$|^database.rows_write$/,
 	values: /^database.rows_write$/,
 	document: /^database.document_write$/,
 	member: /^database.key_write$/,
@@ -35,11 +41,43 @@ export function redact(value: unknown, action = ""): unknown {
 		return Object.fromEntries(
 			Object.entries(value).map(([k, v]) => [
 				k,
-				SECRET_KEY.test(k) || secretField(action, k)
+				SECRET_KEY.test(k) || LOG_ONLY.test(k) || secretField(action, k)
 					? "[redacted]"
 					: redact(v, action),
 			]),
 		);
+	return value;
+}
+
+/**
+ * An operation's result as the Agent may keep it: the secrets the audit log hides are gone, while
+ * ids, counts and flags stay for its next step.
+ */
+export function redactResult(
+	value: unknown,
+	action: string,
+	secret = false,
+): unknown {
+	if (typeof value === "string") return secret ? "[redacted]" : value;
+	if (Array.isArray(value))
+		return value.map((v) => redactResult(v, action, secret));
+	if (value && typeof value === "object") {
+		const marked = "isSecret" in value && value.isSecret === true;
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [
+				k,
+				redactResult(
+					v,
+					action,
+					(SECRET_KEY.test(k) && !ABOUT_SECRET.test(k)) ||
+						SECRET_FIELDS[k]?.test(action) ||
+						(k === "url" && TOKEN_IN_URL.test(action)) ||
+						(k === "key" && secret) ||
+						(k === "value" && (marked || action === "secret_reveal")),
+				),
+			]),
+		);
+	}
 	return value;
 }
 

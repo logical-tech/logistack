@@ -2,6 +2,7 @@ import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
 	type DeploymentStatus,
+	deploymentLogKey,
 	deploymentStatuses,
 	type EventType,
 } from "@logistack/contracts";
@@ -25,7 +26,7 @@ import {
 	project,
 	service,
 } from "@logistack/db";
-import { and, asc, eq, inArray, not } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, not } from "drizzle-orm";
 import {
 	crashOf,
 	desiredInput,
@@ -34,6 +35,7 @@ import {
 	upsertService,
 	waitForRollout,
 } from "./apply.ts";
+import { pausedServices, restoreHold, serviceLock } from "./backups.ts";
 import {
 	buildkitAddr,
 	buildPlan,
@@ -44,7 +46,7 @@ import {
 	run,
 } from "./build.ts";
 import { dockerConfig, probeBuildkit } from "./build-platforms.ts";
-import { log } from "./bus.ts";
+import { holdLock, log } from "./bus.ts";
 import type { Ctx } from "./ctx.ts";
 import { runDeployGates } from "./gates.ts";
 import { probeImageShell } from "./image-shell.ts";
@@ -652,11 +654,46 @@ async function archived(ctx: Ctx, serviceId: string): Promise<boolean> {
 	return Boolean(row?.archivedAt);
 }
 
-/** The `deploy` job: drains a service's deployments one at a time until none is pending. */
+/** Says once, in the newest queued deployment's log, why it does not start. */
+async function sayWaiting(ctx: Ctx, serviceId: string) {
+	const [d] = await ctx.db
+		.select({ id: deployment.id })
+		.from(deployment)
+		.where(
+			and(eq(deployment.serviceId, serviceId), eq(deployment.status, "queued")),
+		)
+		.orderBy(desc(deployment.createdAt))
+		.limit(1);
+	if (d && !(await ctx.bus.redis.llen(deploymentLogKey(d.id))))
+		await ctx.bus.publishLog(
+			d.id,
+			"==> waiting: a backup or restore has stopped this service; the deployment starts when it ends",
+		);
+}
+
+/**
+ * The `deploy` job: drains a service's deployments one at a time until none is pending. While a
+ * backup or restore has the service stopped they stay queued: it queues this job again when it
+ * ends, and so does every reconcile pass.
+ */
 export async function processService(
 	ctx: Ctx,
 	serviceId: string,
 ): Promise<void> {
+	const release = await holdLock(ctx.bus.redis, serviceLock(serviceId));
+	if (!release) {
+		if ((await pausedServices(ctx, [serviceId])).size)
+			await sayWaiting(ctx, serviceId);
+		return;
+	}
+	try {
+		await drain(ctx, serviceId);
+	} finally {
+		await release();
+	}
+}
+
+async function drain(ctx: Ctx, serviceId: string): Promise<void> {
 	for (;;) {
 		const pending = await ctx.db
 			.select()
@@ -670,6 +707,17 @@ export async function processService(
 			.orderBy(asc(deployment.createdAt));
 		const plan = planQueue(pending);
 		if (plan.kind === "idle") return;
+		const hold = await restoreHold(ctx, serviceId);
+		// Its worker died and another is about to take it up.
+		if (hold?.status === "running") return sayWaiting(ctx, serviceId);
+		if (hold) {
+			await failAll(
+				ctx,
+				pending,
+				"a restore of this service's data did not finish, so the service stays off; restore again or start the service, then deploy",
+			);
+			return;
+		}
 		if (plan.kind === "run" && (await archived(ctx, serviceId))) {
 			// Queued before the archive, or by a trigger that does not check it (git push, schedule).
 			await failAll(

@@ -11,11 +11,18 @@ import {
 	Plus,
 	ScrollText,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { TextMorph } from "torph/react";
+import { RestoreHoldNotice } from "@/components/backups/restore-hold";
 import { type BaseFeatures, DataTable } from "@/components/data-table";
 import { EmptyState } from "@/components/empty-state";
-import { BackupCell, BackupDialog, Notice } from "@/components/lsdc/backup";
+import {
+	BackupCell,
+	BackupDialog,
+	isLate,
+	lsdcActionsId,
+	Notice,
+} from "@/components/lsdc/backup";
 import {
 	cores,
 	EditInstanceDialog,
@@ -137,6 +144,7 @@ function columns(
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>
 						<Button
+							id={lsdcActionsId(i.id)}
 							variant="ghost"
 							size="icon-sm"
 							aria-label={`Actions for ${i.customer ?? i.name}`}
@@ -220,13 +228,58 @@ function Stat({ label, value }: { label: string; value: string }) {
 const names = (list: LsdcInstance[]) =>
 	new Intl.ListFormat("en").format(list.map((i) => i.customer ?? i.name));
 
-/** Managed instances LogiStack does not copy: LSDC leaves the copies to us there, so nobody makes any. */
+const BackupLinks = ({ list }: { list: LsdcInstance[] }) =>
+	list.map((i, n) => (
+		<Fragment key={i.id}>
+			{n > 0 && ", "}
+			<Link
+				to="/backups/$serviceId"
+				params={{ serviceId: i.serviceId }}
+				className="underline underline-offset-2"
+			>
+				{i.customer ?? i.name}
+			</Link>
+		</Fragment>
+	));
+
+/** Every instance without a fresh, safe copy. LSDC leaves the copies of managed instances to us, so nobody else makes any. */
 function BackupGaps({ list }: { list: LsdcInstance[] }) {
 	const without = list.filter((i) => i.managed && !i.backup);
-	const here = list.filter((i) => i.backup && !i.backup.offsite);
-	if (!without.length && !here.length) return null;
+	const failed = list.filter(
+		(i) => i.backup?.enabled && i.backup.lastStatus === "failed",
+	);
+	const paused = list.filter((i) => i.backup && !i.backup.enabled);
+	const late = list.filter(
+		(i) => i.backup?.enabled && !failed.includes(i) && isLate(i.backup),
+	);
+	const here = list.filter((i) => i.backup?.thisServer);
+	const inside = list.filter(
+		(i) => i.backup && !i.backup.offsite && !i.backup.thisServer,
+	);
+	if (
+		![without, failed, paused, late, here, inside].some((group) => group.length)
+	)
+		return null;
 	return (
 		<Notice>
+			{failed.length > 0 && (
+				<p>
+					<span className="font-medium">Last copy failed:</span>{" "}
+					<BackupLinks list={failed} />. Open its backups to see why.
+				</p>
+			)}
+			{late.length > 0 && (
+				<p>
+					<span className="font-medium">No good copy for two days:</span>{" "}
+					<BackupLinks list={late} />
+				</p>
+			)}
+			{paused.length > 0 && (
+				<p>
+					<span className="font-medium">Nightly backup paused:</span>{" "}
+					<BackupLinks list={paused} />. No new copies are made.
+				</p>
+			)}
 			{without.length > 0 && (
 				<p>
 					<span className="font-medium">No nightly backup:</span>{" "}
@@ -245,6 +298,12 @@ function BackupGaps({ list }: { list: LsdcInstance[] }) {
 						Add a destination
 					</Link>{" "}
 					elsewhere, then choose Copy off this server in the instance's menu.
+				</p>
+			)}
+			{inside.length > 0 && (
+				<p>
+					<span className="font-medium">Copies only inside your cluster:</span>{" "}
+					{names(inside)}. If the machine that keeps them is lost, so are they.
 				</p>
 			)}
 		</Notice>
@@ -292,6 +351,16 @@ function LsdcPage() {
 						<Stat label="Monthly revenue" value={t.revenue} />
 						<Stat label="Limits sold" value={t.limits} />
 					</dl>
+					{data
+						.filter((i) => i.restore)
+						.map((i) => (
+							<RestoreHoldNotice
+								key={i.id}
+								serviceId={i.serviceId}
+								name={i.customer ?? i.name}
+								hold={i.restore}
+							/>
+						))}
 					<BackupGaps list={data} />
 					<Panel title="Instances" id="lsdc-instances">
 						<DataTable

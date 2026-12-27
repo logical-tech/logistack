@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { backupSchedulerId } from "@logistack/contracts";
+import { backupSchedulerId, deploymentLogKey } from "@logistack/contracts";
 import { encrypt } from "@logistack/core";
 import {
 	backupPolicy,
@@ -13,15 +13,18 @@ import {
 	s3Destination,
 	schedule,
 	scheduleRun,
+	service,
 	stack,
 } from "@logistack/db";
 import { sha256Hex, signV4 } from "@logistack/providers";
 import { generateIdentity } from "age-encryption";
 import { eq, sql as sqlRaw } from "drizzle-orm";
-import { readyScript } from "../src/backup-scripts.ts";
+import { readyScript, volumeRestoreScript } from "../src/backup-scripts.ts";
 import { processBackupJob } from "../src/backups.ts";
+import { processService } from "../src/deploy.ts";
 import { serverDisk } from "../src/destinations.ts";
 import { openDestination } from "../src/open-destination.ts";
+import { reconcilePass } from "../src/reconcile.ts";
 import {
 	type RunQueues,
 	syncAllSchedulers,
@@ -622,7 +625,212 @@ describe.skipIf(!hasSwarm)("backups", () => {
 		const [refused] = await Promise.all([run(policy), pause()]);
 		expect(refused).toMatchObject({ status: "failed" });
 		expect(await replicas()).toBe(1);
-	}, 60_000);
+	}, 120_000);
+
+	/** A service that keeps `text` in a volume, with a backup of it, for restores that go wrong. */
+	const volumeService = async (more: object = {}) => {
+		const app = await t.addService(webApp());
+		const volumeName = id(
+			await t.db
+				.insert(mount)
+				.values({
+					...{ serviceId: app, kind: "volume", target: "/files" },
+					volumeName: "files",
+				})
+				.returning(),
+		);
+		expect((await t.deploy(app)).status).toBe("healthy");
+		const sh = async (command: string) =>
+			docker("exec", await containerOf(t, app), "sh", "-c", command);
+		await sh("echo before > /files/a");
+		const policy = await addPolicy(app, {
+			...{ target: "volume", volumeName, ...more },
+		});
+		const good = await run(policy);
+		expect(good).toMatchObject({ status: "succeeded", error: null });
+		await sh("echo live > /files/a");
+		return {
+			...{ app, policy, good, sh },
+			volume: `${t.prefix}ls-vol-${volumeName.slice(4)}`,
+			replicas: async () => {
+				const mode = (await t.live(app)).Spec.Mode;
+				return mode && "Replicated" in mode && mode.Replicated.Replicas;
+			},
+			held: async () =>
+				(await t.db.select().from(service).where(eq(service.id, app)))[0]
+					?.restoreRunId,
+			/** A restore during which `meanwhile` runs, once the archive is being unpacked. */
+			restore: async (
+				meanwhile: (helper: string) => Promise<void>,
+				after: Partial<TestWorker["ctx"]["nodes"]> = {},
+			) => {
+				const nodes = { ...t.ctx.nodes };
+				nodes.exec = (nodeId, req, opts) => {
+					const exec = t.ctx.nodes.exec(nodeId, req, opts);
+					if (!req.cmd.includes(volumeRestoreScript)) return exec;
+					const { write } = exec;
+					exec.write = async (chunk) => {
+						await write(chunk.slice(0, 40));
+						const task = `label=com.docker.swarm.service.id=${"serviceId" in req.target && req.target.serviceId}`;
+						await meanwhile(docker("ps", "-q", "--filter", task));
+						Object.assign(nodes, after);
+						exec.write = write;
+						await write(chunk.slice(40));
+					};
+					return exec;
+				};
+				const r = await processBackupJob(
+					{ ...t.ctx, nodes },
+					{ policyId: policy, kind: "restore", sourceRunId: good.id },
+				);
+				if (!r) throw new Error("no run");
+				return r;
+			},
+		};
+	};
+
+	test.concurrent("a restore cut off while it writes leaves the data as it was", async () => {
+		const s = await volumeService();
+		docker(
+			...["service", "scale", "-d"],
+			`${t.prefix}ls-svc-${s.app.slice(4)}=2`,
+		);
+		const cut = await s.restore(async (helper) => {
+			docker("kill", helper);
+		});
+		expect(cut.status).toBe("failed");
+		expect(cut.error).toContain("has the data from before the restore");
+		expect(await s.sh("cat /files/a; ls -A /files")).toBe("live\na");
+		expect(await s.held()).toBeNull();
+		expect(await s.replicas()).toBe(2);
+	}, 90_000);
+
+	test.concurrent("a service whose data is uncertain stays off, keeps its backups and refuses deployments, until someone starts it", async () => {
+		const s = await volumeService({ retention: { count: 1 } });
+		const offline = () => {
+			throw new Error("node offline");
+		};
+		const lost = await s.restore(
+			async (helper) => {
+				docker("kill", helper);
+			},
+			{ exec: offline, runJob: offline },
+		);
+		expect(lost.status).toBe("failed");
+		expect(lost.error).toContain("stays off");
+		expect(await s.held()).toBe(lost.id);
+		expect(await s.replicas()).toBe(0);
+
+		const refused = await run(s.policy);
+		expect(refused.error).toContain("older backups are kept");
+		expect(await objects(s.policy)).toEqual([s.good.objectKey ?? ""]);
+		const second = id(
+			await t.db
+				.insert(mount)
+				.values({
+					...{ serviceId: s.app, kind: "volume", target: "/more" },
+					volumeName: "more",
+				})
+				.returning(),
+		);
+		const other = await run(
+			await addPolicy(s.app, { target: "volume", volumeName: second }),
+			"restore",
+			{ sourceRunId: s.good.id },
+		);
+		expect(other.error).toContain("another volume");
+		const d = await t.deploy(s.app);
+		expect(d).toMatchObject({ status: "failed" });
+		expect(d.error).toContain("stays off");
+
+		await t.db
+			.update(backupRun)
+			.set({ status: "running" })
+			.where(eq(backupRun.id, lost.id));
+		const undone = await run(s.policy, "restore", {
+			...{ runId: lost.id, settleOnly: true },
+		});
+		expect(undone.error).toContain("has the data from before");
+		expect(await s.held()).toBeNull();
+		await reconcilePass(t.ctx);
+		expect(await s.sh("cat /files/a; ls -A /files")).toBe("live\na");
+	}, 120_000);
+
+	test.concurrent("a deployment waits for a restore of the service's data", async () => {
+		const s = await volumeService();
+		let queued = "";
+		const done = await s.restore(async () => {
+			queued = await t.queue(s.app);
+			await processService(t.ctx, s.app);
+			expect(await s.replicas()).toBe(0);
+		});
+		expect(done).toMatchObject({ status: "succeeded", error: null });
+		expect((await t.row(queued)).status).toBe("queued");
+		expect(
+			await t.ctx.bus.redis.lrange(deploymentLogKey(queued), 0, -1),
+		).toEqual([expect.stringContaining("waiting")]);
+		await processService(t.ctx, s.app);
+		expect((await t.finished(queued)).status).toBe("healthy");
+		expect(await s.sh("cat /files/a")).toBe("before");
+	}, 90_000);
+
+	test.concurrent("a restore whose worker died runs again over what it left", async () => {
+		const s = await volumeService();
+		const [mine] = await t.db
+			.insert(backupRun)
+			.values({ policyId: s.policy, kind: "restore", sourceRunId: s.good.id })
+			.returning();
+		if (!mine) throw new Error("no run");
+		const live = await t.live(s.app);
+		await t.ctx.docker.services.update(s.app && live.ID, live.Version.Index, {
+			...live.Spec,
+			Mode: { Replicated: { Replicas: 0 } },
+		});
+		await until(
+			"the stop",
+			() => !docker(...["ps", "-q", "--filter"], `volume=${s.volume}`),
+		);
+		await t.ctx.bus.redis.set(`ls:backup:paused:${s.app}`, `${mine.id}:1`);
+		await t.db
+			.update(service)
+			.set({ restoreRunId: mine.id })
+			.where(eq(service.id, s.app));
+		const helper = `${t.prefix}ls-rst-${mine.id.slice(4)}`;
+		docker(
+			...["service", "create", "-d", "--quiet", "--name", helper],
+			...["--label", `logistack.test=${t.tag}`],
+			...["--mount", `type=volume,source=${s.volume},target=/data`, BUSYBOX],
+			...[
+				"sh",
+				"-c",
+				"mkdir -p /data/.logistack-restore/new; echo half > /data/.logistack-restore/new/a; sleep 600",
+			],
+		);
+		await until("the leftover", () =>
+			docker(...["ps", "-q", "--filter"], `volume=${s.volume}`),
+		);
+
+		expect(
+			await run(s.policy, "restore", {
+				...{ runId: mine.id, sourceRunId: s.good.id },
+			}),
+		).toMatchObject({ status: "succeeded", error: null });
+		expect(await s.replicas()).toBe(1);
+		expect(await s.sh("cat /files/a; ls -A /files")).toBe("before\na");
+	}, 120_000);
+
+	test.concurrent("two backups of one policy at once leave no row whose file is gone", async () => {
+		const s = await volumeService({ retention: { count: 1 } });
+		await Promise.all([run(s.policy), run(s.policy)]);
+		const rows = await t.db
+			.select()
+			.from(backupRun)
+			.where(eq(backupRun.policyId, s.policy));
+		expect(rows.map((r) => r.status)).toEqual(Array(3).fill("succeeded"));
+		expect(
+			rows.filter((r) => !r.prunedAt).map((r) => r.objectKey ?? ""),
+		).toEqual(await objects(s.policy));
+	}, 90_000);
 
 	test.concurrent("an LSDC instance is copied whole while it writes, onto the server's disk, and comes back", async () => {
 		const stackId = id(
@@ -641,8 +849,8 @@ describe.skipIf(!hasSwarm)("backups", () => {
 				command: [
 					"sh",
 					"-c",
-					`apk add -q sqlite; cd /data; mkdir -p uploads; echo pdf > uploads/a.pdf
-[ -f app.db ] || sqlite3 app.db "pragma journal_mode = wal; create table bal (id integer primary key, n int); insert into bal values (1, 500), (2, 500); create table t (id integer primary key, v text); insert into t select value, hex(randomblob(400)) from generate_series(1, 20000); create table session (id text); insert into session values ('token'); create table verification (id text); create table sys_settings (key text primary key, value text)"
+					`apk add -q sqlite; cd /data; mkdir -p uploads; echo pdf > uploads/a.pdf; touch uploads/b uploads/c
+[ -f app.db ] || sqlite3 app.db "pragma journal_mode = wal; create table bal (id integer primary key, n int); insert into bal values (1, 500), (2, 500); create table t (id integer primary key, v text); insert into t select value, hex(randomblob(400)) from generate_series(1, 20000); create table sys_files (path text, size int); insert into sys_files values ('a.pdf', 4), ('b', 0), ('c', 0); create table session (id text); insert into session values ('token'); create table verification (id text); create table sys_settings (key text primary key, value text)"
 chown 1000:1000 app.db; touch /ready
 while :; do echo "begin; update bal set n = n - 1 where id = 1; update t set v = hex(randomblob(400)) where id in (select abs(random() % 20000) from generate_series(1, 200)); update bal set n = n + 1 where id = 2; commit;"; done | sqlite3 -cmd '.timeout 5000' app.db`,
 				],
@@ -704,11 +912,21 @@ while :; do echo "begin; update bal set n = n - 1 where id = 1; update t set v =
 			),
 		);
 
+		// One lost file is a note; when most are gone the copy is no copy.
 		await inside("rm /data/uploads/a.pdf");
+		expect(await run(policy)).toMatchObject({
+			status: "succeeded",
+			detail: expect.stringContaining("1 of the 3 files"),
+		});
+		await inside("rm /data/uploads/b");
+		expect(await run(policy)).toMatchObject({
+			status: "failed",
+			error: expect.stringContaining("2 of the 3 files"),
+		});
 		expect(
 			await run(policy, "restore", { sourceRunId: done.id }),
 		).toMatchObject({ status: "succeeded", error: null });
-		expect(await inside("ls /data/uploads")).toBe("a.pdf");
+		expect(await inside("ls /data/uploads")).toBe("a.pdf\nb\nc");
 	}, 90_000);
 
 	test.concurrent("a schedule never overlaps itself unless told how, and its output is capped", async () => {

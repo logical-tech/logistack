@@ -40,7 +40,7 @@ In **Restore into**, pick one:
 
 - **A new service beside it** (marked **Safe**) for a database: same engine, version and credentials as the original, in the same environment. LogiStack deploys it, then restores into it. Enter its **Service name**; the default is `<service>-restore-<date>`, such as `postgres-restore-06-nov`.
 - **A new volume** for a volume backup: restored into a fresh volume next to the current one. Enter a **Name for the copy**.
-- **Overwrite &lt;service&gt;**: for a database, objects are dropped and recreated from the dump, after the stored file passes its checksum. PostgreSQL restores in one transaction, so a dump that fails leaves your data as it was. With more than about 800 tables, deploy a database created before this release once first: that raises the number of tables one transaction can hold. For a volume, the archive is read to its end first, then the volume is emptied and filled from it. Anything written since the backup is lost.
+- **Overwrite &lt;service&gt;**: for a database, objects are dropped and recreated from the dump, after the stored file passes its checksum. PostgreSQL restores in one transaction, so a dump that fails leaves your data as it was. With more than about 800 tables, deploy a database created before this release once first: that raises the number of tables one transaction can hold. For a volume, the archive is read to its end first, then unpacked beside the current data, which it replaces only once it is complete. The node needs free space for that second copy; without it the restore stops before it changes anything and tells you how much is missing. The service is off during the swap, and its deployments wait. Anything written since the backup is lost.
 
 </Step>
 <Step>
@@ -161,5 +161,6 @@ tar --zstd -xf backup.tar.zst -C restored
 
 - **No backup to restore yet**: run a backup first, or wait for the first scheduled one.
 - A backup has no **Restore** button: it failed, is still running, or was pruned by retention. Redis and libSQL database dumps also have none; restore their volume backup.
+- A service stays off after a restore: the restore stopped halfway and LogiStack could not reach the node to finish or undo it. The data from before was not deleted, and the volume's older backups are kept. The service's page offers **Restore again** and **Start with its current data**.
 - age reports that no identity matched: the key file belongs to another policy, or the key was replaced before this backup was made.
 - The restore fails on a copy: check the copy's [logs](../operations/logs-and-terminal.mdx), then select **Try again**.

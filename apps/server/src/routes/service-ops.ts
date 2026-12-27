@@ -8,6 +8,7 @@ import {
 	isSecretReference,
 	ObservedState,
 	PendingDiff,
+	RestoreHold,
 } from "@logistack/contracts";
 import {
 	decrypt,
@@ -59,6 +60,7 @@ import {
 	security,
 } from "../openapi.ts";
 import { redisFor, requestProxySync, requestReconcile } from "../redis.ts";
+import { finishRestore, restoreHolds } from "../restore-hold.ts";
 import {
 	actorCan,
 	byParam,
@@ -105,6 +107,8 @@ const ServiceOverview = Service.extend({
 	/** The deployment the service runs: the newest healthy one, or a failed one that came up after its time limit. */
 	current: Deployment.nullable(),
 	latest: Deployment.nullable(),
+	/** A restore of its data that keeps the service off; null normally. */
+	restore: RestoreHold.nullable(),
 }).openapi("ServiceOverview");
 
 const EffectiveVar = EnvVar.extend({
@@ -226,7 +230,10 @@ async function setDesired(
 	desiredState: "running" | "stopped",
 ) {
 	const { db, config } = c.var.deps;
-	if (desiredState === "running") await refuseArchived(c);
+	if (desiredState === "running") {
+		await refuseArchived(c);
+		await finishRestore(db, config.REDIS_URL, c.req.param("id") ?? "");
+	}
 	const row = one(
 		await db
 			.update(service)
@@ -425,6 +432,7 @@ export const serviceOps = router()
 					},
 					current: current ?? null,
 					latest: latest ?? null,
+					restore: (await restoreHolds(db, [id])).get(id) ?? null,
 				},
 				200,
 			);
@@ -574,7 +582,7 @@ export const serviceOps = router()
 			deployRoute(
 				"/services/{id}/start",
 				"Start: desired state running",
-				"Scales the service back to its configured replicas.",
+				"Scales the service back to its configured replicas. When an interrupted restore keeps it off, that restore is finished or undone first; while one is running the answer is 409.",
 			),
 		),
 		async (c) => c.json(await setDesired(c, "running"), 200),

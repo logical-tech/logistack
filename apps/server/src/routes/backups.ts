@@ -40,6 +40,7 @@ import {
 	security,
 	slugify,
 } from "../openapi.ts";
+import { enqueueBackupRun } from "../restore-hold.ts";
 import { runQueues } from "../run-queues.ts";
 import {
 	byParam,
@@ -299,14 +300,8 @@ async function newBackupKey(c: Context<Env>) {
 	return { key, sealed: await encrypt(c.var.deps.masterKey, key) };
 }
 
-async function enqueue(c: Context<Env>, job: BackupJob & { runId: string }) {
-	await runQueues(c.var.deps.config.REDIS_URL).backup.add("run", job, {
-		jobId: job.runId,
-		attempts: 1,
-		removeOnComplete: { count: 200 },
-		removeOnFail: { count: 500 },
-	});
-}
+const enqueue = (c: Context<Env>, job: BackupJob & { runId: string }) =>
+	enqueueBackupRun(c.var.deps.config.REDIS_URL, job);
 
 async function lastRuns(c: Context<Env>, policyIds: string[]) {
 	if (!policyIds.length) return new Map<string, RunRow>();
@@ -593,7 +588,18 @@ export const backups = router()
 					"conflict",
 					"encrypted backups exist and need this policy's key; turn the policy off instead",
 				);
-			await c.var.deps.db.delete(backupPolicy).where(eq(backupPolicy.id, id));
+			const { db } = c.var.deps;
+			const [held] = await db
+				.select({ id: service.id })
+				.from(service)
+				.innerJoin(backupRun, eq(backupRun.id, service.restoreRunId))
+				.where(eq(backupRun.policyId, id));
+			if (held)
+				throw new Failure(
+					"conflict",
+					"a restore from this policy keeps the service off; restore again or start the service first",
+				);
+			await db.delete(backupPolicy).where(eq(backupPolicy.id, id));
 			await dropPolicySchedulers(runQueues(c.var.deps.config.REDIS_URL), id);
 			return c.body(null, 204);
 		},
@@ -669,7 +675,7 @@ export const backups = router()
 				security,
 				summary: "Restore a backup into its service or a new one",
 				description:
-					"`same` overwrites the service's data (a database restore runs `pg_restore --clean`, a volume is emptied first). `new` creates a service beside it with the same engine, version and credentials, deploys it and restores there. `confirm` must be the target service's name. `same` needs `admin` on the service.",
+					"`same` overwrites the service's data (a database restore runs `pg_restore --clean`; a volume needs free space for a second copy, which replaces the data only once it is complete). `new` creates a service beside it with the same engine, version and credentials, deploys it and restores there. `confirm` must be the target service's name. `same` needs `admin` on the service.",
 				middleware: [requirePermission("write", viaPolicy("run"))],
 				request: {
 					params: IdParam,

@@ -11,7 +11,7 @@ import {
 import { loadService } from "@logistack/worker/load";
 import { convertLegacySecrets } from "@logistack/worker/secrets";
 import { and, eq, inArray } from "drizzle-orm";
-import { redact } from "../src/audit.ts";
+import { redact, redactResult } from "../src/audit.ts";
 import { serviceEnvValues } from "../src/secret-refs.ts";
 import { generateEd25519 } from "../src/ssh.ts";
 import {
@@ -267,6 +267,36 @@ describe.skipIf(!hasDocker)("credentials", () => {
 		expect(redact({ arguments: call }, "database_rows_write")).toEqual({
 			arguments: { ops: [{ op: "delete", key: "[redacted]" }] },
 		});
+	});
+
+	test("the Agent keeps an operation's result without its secrets", () => {
+		const hidden = "[redacted]";
+		const result = (action: string, value: unknown) =>
+			redactResult(value, action);
+		expect(
+			result("lsdc_provision", {
+				...{ backupKey: "AGE-SECRET-KEY-1X", adminPassword: "p" },
+				instance: { id: "stk_1", hostname: "acme.invalid" },
+			}),
+		).toEqual({
+			...{ backupKey: hidden, adminPassword: hidden },
+			instance: { id: "stk_1", hostname: "acme.invalid" },
+		});
+		expect(result("api_key_create", { id: "k1", key: "ls_1" })).toEqual({
+			...{ id: "k1", key: hidden },
+		});
+		expect(
+			result("get_env_vars", [
+				{ key: "PORT", value: "80", isSecret: false },
+				{ key: "PASS", value: "p", isSecret: true },
+			]),
+		).toEqual([
+			{ key: "PORT", value: "80", isSecret: false },
+			{ key: "PASS", value: hidden, isSecret: true },
+		]);
+		// What its next step needs stays.
+		const kept = { secretId: "sec_1", tokenPrefix: "ls_", maxTokens: 10 };
+		expect(result("get_secrets", kept)).toEqual(kept);
 	});
 
 	test("no GET shows one to a viewer, and an owner sees only what they could edit in place", async () => {

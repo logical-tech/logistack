@@ -2,8 +2,12 @@ import type { LsdcBackup, LsdcInstance } from "@logistack/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { HardDrive, Loader2, TriangleAlert } from "lucide-react";
-import { type ReactNode, useState } from "react";
-import { BackupKeyReveal } from "@/components/backups/backup-key";
+import { type ReactNode, useRef, useState } from "react";
+import {
+	BackupKeyReveal,
+	KeyFooter,
+	useKeyGuard,
+} from "@/components/backups/backup-key";
 import { destinationKindOf } from "@/components/integration-kinds";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +25,7 @@ import {
 	destinationsQuery,
 } from "@/lib/api/backups";
 import { lsdcApi, useLsdcMutation } from "@/lib/api/lsdc";
+import { rulesQuery } from "@/lib/api/networking";
 import { browserTimezone } from "@/lib/cron";
 import { relativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -28,6 +33,9 @@ import { cn } from "@/lib/utils";
 /** The choice for the disk of the server itself, null in the api. */
 export const THIS_SERVER = "this-server";
 const LATE_MS = 48 * 3_600_000;
+
+/** The row's menu button, which outlives every state of its backup. */
+export const lsdcActionsId = (instanceId: string) => `actions-${instanceId}`;
 
 export const offsiteDestinations = (all: BackupDestination[] | undefined) =>
 	(all ?? [])
@@ -43,16 +51,19 @@ export function Notice({ children }: { children: ReactNode }) {
 	);
 }
 
+export const isLate = (b: LsdcBackup) =>
+	b.lastGoodAt !== null &&
+	Date.now() - new Date(b.lastGoodAt).getTime() > LATE_MS;
+
 function status(b: LsdcBackup): { text: string; tone: string } {
 	const warn = "text-warn-text";
 	if (!b.enabled) return { text: "Paused", tone: warn };
 	if (b.lastStatus === "failed")
 		return { text: "Last copy failed", tone: "text-bad-text" };
 	if (!b.lastGoodAt) return { text: "First copy tonight", tone: "" };
-	const late = Date.now() - new Date(b.lastGoodAt).getTime() > LATE_MS;
 	return {
 		text: `Copied ${relativeTime(b.lastGoodAt)}`,
-		tone: late ? warn : "",
+		tone: isLate(b) ? warn : "",
 	};
 }
 
@@ -95,9 +106,35 @@ export function BackupCell({
 			{b.offsite ? (
 				b.destinationName
 			) : (
-				<span className="text-warn-text">only on this server</span>
+				<span className="text-warn-text">
+					{b.thisServer
+						? "only on this server"
+						: `on ${b.destinationName}, inside your cluster`}
+				</span>
 			)}
 		</Link>
+	);
+}
+
+/** Says when no notification rule reports a failed copy; silent for those who may not read the rules. */
+function NobodyIsTold() {
+	const { data: rules } = useQuery(rulesQuery);
+	if (
+		!rules ||
+		rules.some((r) => r.enabled && r.events.includes("backup.failed"))
+	)
+		return null;
+	return (
+		<Notice>
+			Nobody is told when a copy fails.{" "}
+			<Link
+				to="/integrations/notifications"
+				className="font-medium underline underline-offset-2"
+			>
+				Add a notification
+			</Link>{" "}
+			for failed backups.
+		</Notice>
 	);
 }
 
@@ -136,7 +173,8 @@ export function BackupDestinationChoice({
 								{
 									value: THIS_SERVER,
 									title: "Only this server",
-									description: "On the server's own disk · keeps 3 nights",
+									description:
+										"On the server's own disk · not encrypted · keeps 3 nights",
 									icon: HardDrive,
 								},
 							]
@@ -147,7 +185,8 @@ export function BackupDestinationChoice({
 				<div className="t-reveal">
 					<Notice>
 						If this server is lost, these copies are lost with it. They only
-						undo a mistake or a damaged database.
+						undo a mistake or a damaged database. They are not encrypted: anyone
+						who can read the server's disk can read them.
 					</Notice>
 				</div>
 			)}
@@ -159,6 +198,7 @@ export function BackupDestinationChoice({
 					? "Add another destination"
 					: "Add a destination outside this server"}
 			</Link>
+			<NobodyIsTold />
 		</div>
 	);
 }
@@ -171,14 +211,29 @@ export function BackupDialog({
 	instance: LsdcInstance | null;
 	onOpenChange: (open: boolean) => void;
 }) {
+	const [keyShown, setKeyShown] = useState(false);
+	const guard = useKeyGuard(keyShown, (open) => {
+		setKeyShown(false);
+		onOpenChange(open);
+	});
+	const opener = useRef<string>(undefined);
+	if (instance) opener.current = lsdcActionsId(instance.id);
 	return (
-		<Dialog open={instance !== null} onOpenChange={onOpenChange}>
-			<DialogContent className="sm:max-w-lg">
+		<Dialog open={instance !== null} onOpenChange={guard.onOpenChange}>
+			<DialogContent
+				className="sm:max-w-lg"
+				onCloseAutoFocus={(e) => {
+					// What opened it, a menu item or "Turn on", is gone by now.
+					e.preventDefault();
+					document.getElementById(opener.current ?? "")?.focus();
+				}}
+			>
 				{instance && (
 					<BackupForm
 						key={instance.id}
 						instance={instance}
-						onDone={() => onOpenChange(false)}
+						guard={guard}
+						onKey={() => setKeyShown(true)}
 					/>
 				)}
 			</DialogContent>
@@ -188,11 +243,14 @@ export function BackupDialog({
 
 function BackupForm({
 	instance,
-	onDone,
+	guard,
+	onKey,
 }: {
 	instance: LsdcInstance;
-	onDone: () => void;
+	guard: ReturnType<typeof useKeyGuard>;
+	onKey: () => void;
 }) {
+	const onDone = guard.leave;
 	const { data } = useQuery(destinationsQuery);
 	const [picked, setPicked] = useState<string>();
 	const [saved, setSaved] = useState<{
@@ -231,9 +289,7 @@ function BackupForm({
 					</DialogDescription>
 				</DialogHeader>
 				<BackupKeyReveal policy={saved} encryptionKey={saved.key} />
-				<DialogFooter>
-					<Button onClick={onDone}>I've saved the key</Button>
-				</DialogFooter>
+				<KeyFooter guard={guard} onSaved={onDone} />
 			</>
 		);
 	return (
@@ -259,15 +315,23 @@ function BackupForm({
 				</p>
 			)}
 			<DialogFooter>
-				<Button type="button" variant="ghost" onClick={onDone}>
+				<Button
+					type="button"
+					variant="ghost"
+					disabled={save.isPending}
+					onClick={onDone}
+				>
 					Cancel
 				</Button>
 				<Button
 					disabled={!data || !value || save.isPending}
 					onClick={() =>
 						save.mutate(undefined, {
-							onSuccess: ({ id, key }) =>
-								key ? setSaved({ id, s3DestinationId: value, key }) : onDone(),
+							onSuccess: ({ id, key }) => {
+								if (!key) return onDone();
+								setSaved({ id, s3DestinationId: value, key });
+								onKey();
+							},
 						})
 					}
 				>
